@@ -789,13 +789,15 @@ inline const MegaMoEPrecisionConfigs& get_mega_moe_precision_configs(
         if (group_scales && !predecoded && ranks == 8 && experts == 384 &&
             hidden == 2048 && intermediate == 5120 && capacity == 128 && tokens <= 128) {
             const auto trial = get_env<std::string>("DG_MIMO_W4A8_TUNING");
-            if (trial.find("warp32") != std::string::npos)
+            const bool small_only = trial.find("m16") != std::string::npos;
+            const bool selected_m = !small_only || g1.tile.warp_m == 16;
+            if (selected_m && trial.find("warp32") != std::string::npos)
                 g1.tile.warp_n = 32;
-            if (trial.find("n512") != std::string::npos) {
+            if (selected_m && trial.find("n512") != std::string::npos) {
                 g1.tile.block_n = 512;
                 g1.tile.warp_n = 64;
             }
-            if (trial.find("s2") != std::string::npos)
+            if (selected_m && trial.find("s2") != std::string::npos)
                 g1.tile.num_stages = 2;
             if (trial == "rolling")
                 g1.fragment = w4fa8::FragmentPolicy::RollingK32;
@@ -804,6 +806,12 @@ inline const MegaMoEPrecisionConfigs& get_mega_moe_precision_configs(
                                    sizeof(float) * (group_scales ? hidden / 128 : 1));
         c.group_activation_scales = group_scales;
         c.cache_group_scales = tuning.cache_group_scales;
+        if (group_scales && !predecoded && ranks == 8 && experts == 384 &&
+            hidden == 2048 && intermediate == 5120 && capacity == 128 && tokens <= 128) {
+            const auto trial = get_env<std::string>("DG_MIMO_W4A8_TUNING");
+            if (trial.find("cache-scale") != std::string::npos)
+                c.cache_group_scales = true;
+        }
         c.predecode_weights = predecoded;
         c.input_schedule = tuning.gemm1.input_schedule;
         // Small native tiles can quantize their activated BF16 result in the
