@@ -809,7 +809,8 @@ inline const MegaMoEPrecisionConfigs& get_mega_moe_precision_configs(
         if (group_scales && !predecoded && ranks == 8 && experts == 384 &&
             hidden == 2048 && intermediate == 5120 && capacity == 128 && tokens <= 128) {
             const auto trial = get_env<std::string>("DG_MIMO_W4A8_TUNING");
-            if (trial.find("cache-scale") != std::string::npos)
+            if ((trial.find("m16") == std::string::npos || g1.tile.warp_m == 16) &&
+                trial.find("cache-scale") != std::string::npos)
                 c.cache_group_scales = true;
         }
         c.predecode_weights = predecoded;
