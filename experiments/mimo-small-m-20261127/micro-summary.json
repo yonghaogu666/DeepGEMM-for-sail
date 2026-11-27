@@ -1,0 +1,1719 @@
+{
+  "scope": "Native single-layer MiMo W4A8, EP8, Graph on; correctness against original installed DeepGEMM.",
+  "groups": {
+    "main": {
+      "base": {
+        "model-32": {
+          "status": "pass",
+          "tokens_per_rank": 32,
+          "graph_forwards": 16,
+          "pipeline_max_rank_median_us": 378.6512464284897,
+          "l1_mean_us": 211.37453333333335,
+          "resources": {
+            "queued": 0,
+            "device": 0,
+            "context": 1,
+            "stream": 1,
+            "correlation": 29,
+            "registers per thread": 184,
+            "shared memory": 58368,
+            "blocks per SM": 4.0,
+            "warps per SM": 16.0,
+            "grid": [
+              156,
+              1,
+              1
+            ],
+            "block": [
+              128,
+              1,
+              1
+            ],
+            "est. achieved occupancy %": 25
+          },
+          "kernel_name": "void deep_gemm::sm89_fp8_fp4_mega_moe_l1<deep_gemm::MegaMoEFp8Fp4Gemm1Kernel<16, 256, 2048, 16, 64, 3, (deep_gemm::GatedActivation)1, (deep_gemm::w4fa8::FragmentPolicy)0, (deep_gemm::w4fa8::ALoadPolicy)0, 384, 128, 8, 156, 48, 8, 10240, 6, 2, 0, true, 850944ul, 580608ul, 842752ul, 863232ul, 42806272ul, 44116992ul, 128, 196608ul, true, false, false, true, false, false> >(deep_gemm::layout::SymBuffer<64u>, int, unsigned char const*, unsigned char const*, float, unsigned char const*, unsigned char const*, float, int, __ppu_bfloat16*, float, float, float, float, uint4*, unsigned char*, float*)",
+          "global_hashes": {
+            "x": "d3317097d51d147d3d3afee3a1574986b6bbfb90e78861be63c0dca0be469929",
+            "ids": "e2edfc13348a71456d101883ec5ec6f01ce0aa4a8123ac131ab2b86f6b2d1ee5",
+            "weights": "c7f96b3851749bc314a6fc50c6292b9fc3f73277cd4b610e604f004fb1ec0ae2"
+          },
+          "reference_error_max": 8.105428612958931e-06,
+          "pipeline_reduction_percent": 0.0,
+          "l1_reduction_percent": 0.0
+        },
+        "model-128": {
+          "status": "pass",
+          "tokens_per_rank": 128,
+          "graph_forwards": 16,
+          "pipeline_max_rank_median_us": 545.5606281757355,
+          "l1_mean_us": 353.6802,
+          "resources": {
+            "queued": 0,
+            "device": 0,
+            "context": 1,
+            "stream": 1,
+            "correlation": 59,
+            "registers per thread": 248,
+            "shared memory": 64512,
+            "blocks per SM": 4.0,
+            "warps per SM": 16.0,
+            "grid": [
+              156,
+              1,
+              1
+            ],
+            "block": [
+              128,
+              1,
+              1
+            ],
+            "est. achieved occupancy %": 25
+          },
+          "kernel_name": "void deep_gemm::sm89_fp8_fp4_mega_moe_l1<deep_gemm::MegaMoEFp8Fp4Gemm1Kernel<32, 256, 2048, 32, 64, 3, (deep_gemm::GatedActivation)1, (deep_gemm::w4fa8::FragmentPolicy)0, (deep_gemm::w4fa8::ALoadPolicy)0, 384, 128, 8, 156, 48, 8, 10240, 18, 6, 0, true, 850944ul, 580608ul, 842752ul, 863232ul, 42806272ul, 44116992ul, 128, 196608ul, true, false, false, true, false, false> >(deep_gemm::layout::SymBuffer<64u>, int, unsigned char const*, unsigned char const*, float, unsigned char const*, unsigned char const*, float, int, __ppu_bfloat16*, float, float, float, float, uint4*, unsigned char*, float*)",
+          "global_hashes": {
+            "x": "d65e2cae9c38d42b246644fdc99a8a1bbde97652598c51256d8ec6b52e8d8ec4",
+            "ids": "7049d40087c6fefe46b7f377d309c4e2c00701cc4423514b6610637dacf78a94",
+            "weights": "48331a58968224d2159484f06c9f3bb871f385a42b56c5a46264da25d51d53d3"
+          },
+          "reference_error_max": 7.31874278636635e-06,
+          "pipeline_reduction_percent": 0.0,
+          "l1_reduction_percent": 0.0
+        },
+        "random-32": {
+          "status": "pass",
+          "tokens_per_rank": 32,
+          "graph_forwards": 16,
+          "pipeline_max_rank_median_us": 472.28623926639557,
+          "l1_mean_us": 296.20531666666665,
+          "resources": {
+            "queued": 0,
+            "device": 0,
+            "context": 1,
+            "stream": 1,
+            "correlation": 29,
+            "registers per thread": 184,
+            "shared memory": 58368,
+            "blocks per SM": 4.0,
+            "warps per SM": 16.0,
+            "grid": [
+              156,
+              1,
+              1
+            ],
+            "block": [
+              128,
+              1,
+              1
+            ],
+            "est. achieved occupancy %": 25
+          },
+          "kernel_name": "void deep_gemm::sm89_fp8_fp4_mega_moe_l1<deep_gemm::MegaMoEFp8Fp4Gemm1Kernel<16, 256, 2048, 16, 64, 3, (deep_gemm::GatedActivation)1, (deep_gemm::w4fa8::FragmentPolicy)0, (deep_gemm::w4fa8::ALoadPolicy)0, 384, 128, 8, 156, 48, 8, 10240, 6, 2, 0, true, 850944ul, 580608ul, 842752ul, 863232ul, 42806272ul, 44116992ul, 128, 196608ul, true, false, false, true, false, false> >(deep_gemm::layout::SymBuffer<64u>, int, unsigned char const*, unsigned char const*, float, unsigned char const*, unsigned char const*, float, int, __ppu_bfloat16*, float, float, float, float, uint4*, unsigned char*, float*)",
+          "global_hashes": {
+            "x": "d3317097d51d147d3d3afee3a1574986b6bbfb90e78861be63c0dca0be469929",
+            "ids": "b32d24ce82b066f51704fc26ec26dd2622b61660eda6f0bbf04d3e9fec53e4ce",
+            "weights": "c7042748cbda2921b6d217915b7b0c0db448f6a19ca63bf46c6349a66808b877"
+          },
+          "reference_error_max": 8.528927179618506e-06,
+          "pipeline_reduction_percent": 0.0,
+          "l1_reduction_percent": 0.0
+        },
+        "random-128": {
+          "status": "pass",
+          "tokens_per_rank": 128,
+          "graph_forwards": 16,
+          "pipeline_max_rank_median_us": 588.8772010803223,
+          "l1_mean_us": 372.41988333333336,
+          "resources": {
+            "queued": 0,
+            "device": 0,
+            "context": 1,
+            "stream": 1,
+            "correlation": 67,
+            "registers per thread": 248,
+            "shared memory": 64512,
+            "blocks per SM": 4.0,
+            "warps per SM": 16.0,
+            "grid": [
+              156,
+              1,
+              1
+            ],
+            "block": [
+              128,
+              1,
+              1
+            ],
+            "est. achieved occupancy %": 25
+          },
+          "kernel_name": "void deep_gemm::sm89_fp8_fp4_mega_moe_l1<deep_gemm::MegaMoEFp8Fp4Gemm1Kernel<32, 256, 2048, 32, 64, 3, (deep_gemm::GatedActivation)1, (deep_gemm::w4fa8::FragmentPolicy)0, (deep_gemm::w4fa8::ALoadPolicy)0, 384, 128, 8, 156, 48, 8, 10240, 18, 6, 0, true, 850944ul, 580608ul, 842752ul, 863232ul, 42806272ul, 44116992ul, 128, 196608ul, true, false, false, true, false, false> >(deep_gemm::layout::SymBuffer<64u>, int, unsigned char const*, unsigned char const*, float, unsigned char const*, unsigned char const*, float, int, __ppu_bfloat16*, float, float, float, float, uint4*, unsigned char*, float*)",
+          "global_hashes": {
+            "x": "d65e2cae9c38d42b246644fdc99a8a1bbde97652598c51256d8ec6b52e8d8ec4",
+            "ids": "f7fe8fb3cc58e1a58e45fdabd4d5edbfc4fd1da3cc2fa899f0d427e5b711ff54",
+            "weights": "e68d38082df753619b7cff298bfb84995ab4c2752c1efcab916d766baea68ab1"
+          },
+          "reference_error_max": 7.873337763641963e-06,
+          "pipeline_reduction_percent": 0.0,
+          "l1_reduction_percent": 0.0
+        }
+      },
+      "base-new": {
+        "model-32": {
+          "status": "pass",
+          "tokens_per_rank": 32,
+          "graph_forwards": 16,
+          "pipeline_max_rank_median_us": 376.3856142759323,
+          "l1_mean_us": 212.24350833333332,
+          "resources": {
+            "queued": 0,
+            "device": 0,
+            "context": 1,
+            "stream": 1,
+            "correlation": 29,
+            "registers per thread": 184,
+            "shared memory": 58368,
+            "blocks per SM": 4.0,
+            "warps per SM": 16.0,
+            "grid": [
+              156,
+              1,
+              1
+            ],
+            "block": [
+              128,
+              1,
+              1
+            ],
+            "est. achieved occupancy %": 25
+          },
+          "kernel_name": "void deep_gemm::sm89_fp8_fp4_mega_moe_l1<deep_gemm::MegaMoEFp8Fp4Gemm1Kernel<16, 256, 2048, 16, 64, 3, (deep_gemm::GatedActivation)1, (deep_gemm::w4fa8::FragmentPolicy)0, (deep_gemm::w4fa8::ALoadPolicy)0, 384, 128, 8, 156, 48, 8, 10240, 6, 2, 0, true, 850944ul, 580608ul, 842752ul, 863232ul, 42806272ul, 44116992ul, 128, 196608ul, true, false, false, true, false, false> >(deep_gemm::layout::SymBuffer<64u>, int, unsigned char const*, unsigned char const*, float, unsigned char const*, unsigned char const*, float, int, __ppu_bfloat16*, float, float, float, float, uint4*, unsigned char*, float*)",
+          "global_hashes": {
+            "x": "d3317097d51d147d3d3afee3a1574986b6bbfb90e78861be63c0dca0be469929",
+            "ids": "e2edfc13348a71456d101883ec5ec6f01ce0aa4a8123ac131ab2b86f6b2d1ee5",
+            "weights": "c7f96b3851749bc314a6fc50c6292b9fc3f73277cd4b610e604f004fb1ec0ae2"
+          },
+          "reference_error_max": 8.105428612958931e-06,
+          "pipeline_reduction_percent": 0.5983427161345034,
+          "l1_reduction_percent": -0.41110676215172504
+        },
+        "model-128": {
+          "status": "pass",
+          "tokens_per_rank": 128,
+          "graph_forwards": 16,
+          "pipeline_max_rank_median_us": 545.2412366867065,
+          "l1_mean_us": 353.53005833333333,
+          "resources": {
+            "queued": 0,
+            "device": 0,
+            "context": 1,
+            "stream": 1,
+            "correlation": 59,
+            "registers per thread": 248,
+            "shared memory": 64512,
+            "blocks per SM": 4.0,
+            "warps per SM": 16.0,
+            "grid": [
+              156,
+              1,
+              1
+            ],
+            "block": [
+              128,
+              1,
+              1
+            ],
+            "est. achieved occupancy %": 25
+          },
+          "kernel_name": "void deep_gemm::sm89_fp8_fp4_mega_moe_l1<deep_gemm::MegaMoEFp8Fp4Gemm1Kernel<32, 256, 2048, 32, 64, 3, (deep_gemm::GatedActivation)1, (deep_gemm::w4fa8::FragmentPolicy)0, (deep_gemm::w4fa8::ALoadPolicy)0, 384, 128, 8, 156, 48, 8, 10240, 18, 6, 0, true, 850944ul, 580608ul, 842752ul, 863232ul, 42806272ul, 44116992ul, 128, 196608ul, true, false, false, true, false, false> >(deep_gemm::layout::SymBuffer<64u>, int, unsigned char const*, unsigned char const*, float, unsigned char const*, unsigned char const*, float, int, __ppu_bfloat16*, float, float, float, float, uint4*, unsigned char*, float*)",
+          "global_hashes": {
+            "x": "d65e2cae9c38d42b246644fdc99a8a1bbde97652598c51256d8ec6b52e8d8ec4",
+            "ids": "7049d40087c6fefe46b7f377d309c4e2c00701cc4423514b6610637dacf78a94",
+            "weights": "48331a58968224d2159484f06c9f3bb871f385a42b56c5a46264da25d51d53d3"
+          },
+          "reference_error_max": 7.31874278636635e-06,
+          "pipeline_reduction_percent": 0.05854372044715728,
+          "l1_reduction_percent": 0.04245125021606899
+        }
+      },
+      "cache-scale": {
+        "model-32": {
+          "status": "pass",
+          "tokens_per_rank": 32,
+          "graph_forwards": 16,
+          "pipeline_max_rank_median_us": 378.738135099411,
+          "l1_mean_us": 213.33505,
+          "resources": {
+            "queued": 0,
+            "device": 0,
+            "context": 1,
+            "stream": 1,
+            "correlation": 29,
+            "registers per thread": 184,
+            "shared memory": 58624,
+            "blocks per SM": 4.0,
+            "warps per SM": 16.0,
+            "grid": [
+              156,
+              1,
+              1
+            ],
+            "block": [
+              128,
+              1,
+              1
+            ],
+            "est. achieved occupancy %": 25
+          },
+          "kernel_name": "void deep_gemm::sm89_fp8_fp4_mega_moe_l1<deep_gemm::MegaMoEFp8Fp4Gemm1Kernel<16, 256, 2048, 16, 64, 3, (deep_gemm::GatedActivation)1, (deep_gemm::w4fa8::FragmentPolicy)0, (deep_gemm::w4fa8::ALoadPolicy)0, 384, 128, 8, 156, 48, 8, 10240, 6, 2, 0, true, 850944ul, 580608ul, 842752ul, 863232ul, 42806272ul, 44116992ul, 128, 196608ul, true, true, false, true, false, false> >(deep_gemm::layout::SymBuffer<64u>, int, unsigned char const*, unsigned char const*, float, unsigned char const*, unsigned char const*, float, int, __ppu_bfloat16*, float, float, float, float, uint4*, unsigned char*, float*)",
+          "global_hashes": {
+            "x": "d3317097d51d147d3d3afee3a1574986b6bbfb90e78861be63c0dca0be469929",
+            "ids": "e2edfc13348a71456d101883ec5ec6f01ce0aa4a8123ac131ab2b86f6b2d1ee5",
+            "weights": "c7f96b3851749bc314a6fc50c6292b9fc3f73277cd4b610e604f004fb1ec0ae2"
+          },
+          "reference_error_max": 8.105428612958931e-06,
+          "pipeline_reduction_percent": -0.022946886281483003,
+          "l1_reduction_percent": -0.9275084541877865
+        },
+        "model-128": {
+          "status": "pass",
+          "tokens_per_rank": 128,
+          "graph_forwards": 16,
+          "pipeline_max_rank_median_us": 545.3940629959106,
+          "l1_mean_us": 354.54083333333335,
+          "resources": {
+            "queued": 0,
+            "device": 0,
+            "context": 1,
+            "stream": 1,
+            "correlation": 59,
+            "registers per thread": 240,
+            "shared memory": 64896,
+            "blocks per SM": 4.0,
+            "warps per SM": 16.0,
+            "grid": [
+              156,
+              1,
+              1
+            ],
+            "block": [
+              128,
+              1,
+              1
+            ],
+            "est. achieved occupancy %": 25
+          },
+          "kernel_name": "void deep_gemm::sm89_fp8_fp4_mega_moe_l1<deep_gemm::MegaMoEFp8Fp4Gemm1Kernel<32, 256, 2048, 32, 64, 3, (deep_gemm::GatedActivation)1, (deep_gemm::w4fa8::FragmentPolicy)0, (deep_gemm::w4fa8::ALoadPolicy)0, 384, 128, 8, 156, 48, 8, 10240, 18, 6, 0, true, 850944ul, 580608ul, 842752ul, 863232ul, 42806272ul, 44116992ul, 128, 196608ul, true, true, false, true, false, false> >(deep_gemm::layout::SymBuffer<64u>, int, unsigned char const*, unsigned char const*, float, unsigned char const*, unsigned char const*, float, int, __ppu_bfloat16*, float, float, float, float, uint4*, unsigned char*, float*)",
+          "global_hashes": {
+            "x": "d65e2cae9c38d42b246644fdc99a8a1bbde97652598c51256d8ec6b52e8d8ec4",
+            "ids": "7049d40087c6fefe46b7f377d309c4e2c00701cc4423514b6610637dacf78a94",
+            "weights": "48331a58968224d2159484f06c9f3bb871f385a42b56c5a46264da25d51d53d3"
+          },
+          "reference_error_max": 7.31874278636635e-06,
+          "pipeline_reduction_percent": 0.030531011811063546,
+          "l1_reduction_percent": -0.24333658862818464
+        }
+      },
+      "decode2": {
+        "model-32": {
+          "status": "pass",
+          "tokens_per_rank": 32,
+          "graph_forwards": 16,
+          "pipeline_max_rank_median_us": 377.4762451648712,
+          "l1_mean_us": 212.28454166666666,
+          "resources": {
+            "queued": 0,
+            "device": 0,
+            "context": 1,
+            "stream": 1,
+            "correlation": 29,
+            "registers per thread": 184,
+            "shared memory": 58368,
+            "blocks per SM": 4.0,
+            "warps per SM": 16.0,
+            "grid": [
+              156,
+              1,
+              1
+            ],
+            "block": [
+              128,
+              1,
+              1
+            ],
+            "est. achieved occupancy %": 25
+          },
+          "kernel_name": "void deep_gemm::sm89_fp8_fp4_mega_moe_l1<deep_gemm::MegaMoEFp8Fp4Gemm1Kernel<16, 256, 2048, 16, 64, 3, (deep_gemm::GatedActivation)1, (deep_gemm::w4fa8::FragmentPolicy)0, (deep_gemm::w4fa8::ALoadPolicy)0, 384, 128, 8, 156, 48, 8, 10240, 6, 2, 0, true, 850944ul, 580608ul, 842752ul, 863232ul, 42806272ul, 44116992ul, 128, 196608ul, true, false, false, true, false, false> >(deep_gemm::layout::SymBuffer<64u>, int, unsigned char const*, unsigned char const*, float, unsigned char const*, unsigned char const*, float, int, __ppu_bfloat16*, float, float, float, float, uint4*, unsigned char*, float*)",
+          "global_hashes": {
+            "x": "d3317097d51d147d3d3afee3a1574986b6bbfb90e78861be63c0dca0be469929",
+            "ids": "e2edfc13348a71456d101883ec5ec6f01ce0aa4a8123ac131ab2b86f6b2d1ee5",
+            "weights": "c7f96b3851749bc314a6fc50c6292b9fc3f73277cd4b610e604f004fb1ec0ae2"
+          },
+          "reference_error_max": 8.105428612958931e-06,
+          "pipeline_reduction_percent": 0.3103122661555435,
+          "l1_reduction_percent": -0.43051938139504475
+        },
+        "model-128": {
+          "status": "pass",
+          "tokens_per_rank": 128,
+          "graph_forwards": 16,
+          "pipeline_max_rank_median_us": 546.506255865097,
+          "l1_mean_us": 355.53253333333333,
+          "resources": {
+            "queued": 0,
+            "device": 0,
+            "context": 1,
+            "stream": 1,
+            "correlation": 59,
+            "registers per thread": 248,
+            "shared memory": 64512,
+            "blocks per SM": 4.0,
+            "warps per SM": 16.0,
+            "grid": [
+              156,
+              1,
+              1
+            ],
+            "block": [
+              128,
+              1,
+              1
+            ],
+            "est. achieved occupancy %": 25
+          },
+          "kernel_name": "void deep_gemm::sm89_fp8_fp4_mega_moe_l1<deep_gemm::MegaMoEFp8Fp4Gemm1Kernel<32, 256, 2048, 32, 64, 3, (deep_gemm::GatedActivation)1, (deep_gemm::w4fa8::FragmentPolicy)0, (deep_gemm::w4fa8::ALoadPolicy)0, 384, 128, 8, 156, 48, 8, 10240, 18, 6, 0, true, 850944ul, 580608ul, 842752ul, 863232ul, 42806272ul, 44116992ul, 128, 196608ul, true, false, false, true, false, false> >(deep_gemm::layout::SymBuffer<64u>, int, unsigned char const*, unsigned char const*, float, unsigned char const*, unsigned char const*, float, int, __ppu_bfloat16*, float, float, float, float, uint4*, unsigned char*, float*)",
+          "global_hashes": {
+            "x": "d65e2cae9c38d42b246644fdc99a8a1bbde97652598c51256d8ec6b52e8d8ec4",
+            "ids": "7049d40087c6fefe46b7f377d309c4e2c00701cc4423514b6610637dacf78a94",
+            "weights": "48331a58968224d2159484f06c9f3bb871f385a42b56c5a46264da25d51d53d3"
+          },
+          "reference_error_max": 7.31874278636635e-06,
+          "pipeline_reduction_percent": -0.17333136603416843,
+          "l1_reduction_percent": -0.5237311371496967
+        }
+      },
+      "decode4": {
+        "model-32": {
+          "status": "pass",
+          "tokens_per_rank": 32,
+          "graph_forwards": 16,
+          "pipeline_max_rank_median_us": 376.27093493938446,
+          "l1_mean_us": 210.01271666666668,
+          "resources": {
+            "queued": 0,
+            "device": 0,
+            "context": 1,
+            "stream": 1,
+            "correlation": 29,
+            "registers per thread": 200,
+            "shared memory": 58368,
+            "blocks per SM": 4.0,
+            "warps per SM": 16.0,
+            "grid": [
+              156,
+              1,
+              1
+            ],
+            "block": [
+              128,
+              1,
+              1
+            ],
+            "est. achieved occupancy %": 25
+          },
+          "kernel_name": "void deep_gemm::sm89_fp8_fp4_mega_moe_l1<deep_gemm::MegaMoEFp8Fp4Gemm1Kernel<16, 256, 2048, 16, 64, 3, (deep_gemm::GatedActivation)1, (deep_gemm::w4fa8::FragmentPolicy)0, (deep_gemm::w4fa8::ALoadPolicy)0, 384, 128, 8, 156, 48, 8, 10240, 6, 2, 0, true, 850944ul, 580608ul, 842752ul, 863232ul, 42806272ul, 44116992ul, 128, 196608ul, true, false, false, true, false, false> >(deep_gemm::layout::SymBuffer<64u>, int, unsigned char const*, unsigned char const*, float, unsigned char const*, unsigned char const*, float, int, __ppu_bfloat16*, float, float, float, float, uint4*, unsigned char*, float*)",
+          "global_hashes": {
+            "x": "d3317097d51d147d3d3afee3a1574986b6bbfb90e78861be63c0dca0be469929",
+            "ids": "e2edfc13348a71456d101883ec5ec6f01ce0aa4a8123ac131ab2b86f6b2d1ee5",
+            "weights": "c7f96b3851749bc314a6fc50c6292b9fc3f73277cd4b610e604f004fb1ec0ae2"
+          },
+          "reference_error_max": 8.105428612958931e-06,
+          "pipeline_reduction_percent": 0.6286289855260696,
+          "l1_reduction_percent": 0.6442671428724678
+        },
+        "model-128": {
+          "status": "pass",
+          "tokens_per_rank": 128,
+          "graph_forwards": 16,
+          "pipeline_max_rank_median_us": 541.5218770503998,
+          "l1_mean_us": 349.37144166666667,
+          "resources": {
+            "queued": 0,
+            "device": 0,
+            "context": 1,
+            "stream": 1,
+            "correlation": 59,
+            "registers per thread": 256,
+            "shared memory": 64512,
+            "blocks per SM": 4.0,
+            "warps per SM": 16.0,
+            "grid": [
+              156,
+              1,
+              1
+            ],
+            "block": [
+              128,
+              1,
+              1
+            ],
+            "est. achieved occupancy %": 25
+          },
+          "kernel_name": "void deep_gemm::sm89_fp8_fp4_mega_moe_l1<deep_gemm::MegaMoEFp8Fp4Gemm1Kernel<32, 256, 2048, 32, 64, 3, (deep_gemm::GatedActivation)1, (deep_gemm::w4fa8::FragmentPolicy)0, (deep_gemm::w4fa8::ALoadPolicy)0, 384, 128, 8, 156, 48, 8, 10240, 18, 6, 0, true, 850944ul, 580608ul, 842752ul, 863232ul, 42806272ul, 44116992ul, 128, 196608ul, true, false, false, true, false, false> >(deep_gemm::layout::SymBuffer<64u>, int, unsigned char const*, unsigned char const*, float, unsigned char const*, unsigned char const*, float, int, __ppu_bfloat16*, float, float, float, float, uint4*, unsigned char*, float*)",
+          "global_hashes": {
+            "x": "d65e2cae9c38d42b246644fdc99a8a1bbde97652598c51256d8ec6b52e8d8ec4",
+            "ids": "7049d40087c6fefe46b7f377d309c4e2c00701cc4423514b6610637dacf78a94",
+            "weights": "48331a58968224d2159484f06c9f3bb871f385a42b56c5a46264da25d51d53d3"
+          },
+          "reference_error_max": 7.31874278636635e-06,
+          "pipeline_reduction_percent": 0.7402937302936619,
+          "l1_reduction_percent": 1.2182639382508076
+        }
+      },
+      "interleave2": {
+        "model-32": {
+          "status": "pass",
+          "tokens_per_rank": 32,
+          "graph_forwards": 16,
+          "pipeline_max_rank_median_us": 375.2193748950958,
+          "l1_mean_us": 209.50208333333333,
+          "resources": {
+            "queued": 0,
+            "device": 0,
+            "context": 1,
+            "stream": 1,
+            "correlation": 29,
+            "registers per thread": 176,
+            "shared memory": 58368,
+            "blocks per SM": 4.0,
+            "warps per SM": 16.0,
+            "grid": [
+              156,
+              1,
+              1
+            ],
+            "block": [
+              128,
+              1,
+              1
+            ],
+            "est. achieved occupancy %": 25
+          },
+          "kernel_name": "void deep_gemm::sm89_fp8_fp4_mega_moe_l1<deep_gemm::MegaMoEFp8Fp4Gemm1Kernel<16, 256, 2048, 16, 64, 3, (deep_gemm::GatedActivation)1, (deep_gemm::w4fa8::FragmentPolicy)0, (deep_gemm::w4fa8::ALoadPolicy)0, 384, 128, 8, 156, 48, 8, 10240, 6, 2, 0, true, 850944ul, 580608ul, 842752ul, 863232ul, 42806272ul, 44116992ul, 128, 196608ul, true, false, false, true, false, false> >(deep_gemm::layout::SymBuffer<64u>, int, unsigned char const*, unsigned char const*, float, unsigned char const*, unsigned char const*, float, int, __ppu_bfloat16*, float, float, float, float, uint4*, unsigned char*, float*)",
+          "global_hashes": {
+            "x": "d3317097d51d147d3d3afee3a1574986b6bbfb90e78861be63c0dca0be469929",
+            "ids": "e2edfc13348a71456d101883ec5ec6f01ce0aa4a8123ac131ab2b86f6b2d1ee5",
+            "weights": "c7f96b3851749bc314a6fc50c6292b9fc3f73277cd4b610e604f004fb1ec0ae2"
+          },
+          "reference_error_max": 8.105428612958931e-06,
+          "pipeline_reduction_percent": 0.9063410105641823,
+          "l1_reduction_percent": 0.8858446523674623
+        },
+        "model-128": {
+          "status": "pass",
+          "tokens_per_rank": 128,
+          "graph_forwards": 16,
+          "pipeline_max_rank_median_us": 543.837159872055,
+          "l1_mean_us": 352.8120666666667,
+          "resources": {
+            "queued": 0,
+            "device": 0,
+            "context": 1,
+            "stream": 1,
+            "correlation": 147,
+            "registers per thread": 248,
+            "shared memory": 64512,
+            "blocks per SM": 4.0,
+            "warps per SM": 16.0,
+            "grid": [
+              156,
+              1,
+              1
+            ],
+            "block": [
+              128,
+              1,
+              1
+            ],
+            "est. achieved occupancy %": 25
+          },
+          "kernel_name": "void deep_gemm::sm89_fp8_fp4_mega_moe_l1<deep_gemm::MegaMoEFp8Fp4Gemm1Kernel<32, 256, 2048, 32, 64, 3, (deep_gemm::GatedActivation)1, (deep_gemm::w4fa8::FragmentPolicy)0, (deep_gemm::w4fa8::ALoadPolicy)0, 384, 128, 8, 156, 48, 8, 10240, 18, 6, 0, true, 850944ul, 580608ul, 842752ul, 863232ul, 42806272ul, 44116992ul, 128, 196608ul, true, false, false, true, false, false> >(deep_gemm::layout::SymBuffer<64u>, int, unsigned char const*, unsigned char const*, float, unsigned char const*, unsigned char const*, float, int, __ppu_bfloat16*, float, float, float, float, uint4*, unsigned char*, float*)",
+          "global_hashes": {
+            "x": "d65e2cae9c38d42b246644fdc99a8a1bbde97652598c51256d8ec6b52e8d8ec4",
+            "ids": "7049d40087c6fefe46b7f377d309c4e2c00701cc4423514b6610637dacf78a94",
+            "weights": "48331a58968224d2159484f06c9f3bb871f385a42b56c5a46264da25d51d53d3"
+          },
+          "reference_error_max": 7.31874278636635e-06,
+          "pipeline_reduction_percent": 0.3159077496929008,
+          "l1_reduction_percent": 0.24545714838810628
+        }
+      },
+      "n512s2": {
+        "model-32": {
+          "status": "pass",
+          "tokens_per_rank": 32,
+          "graph_forwards": 16,
+          "pipeline_max_rank_median_us": 440.046563744545,
+          "l1_mean_us": 273.26425,
+          "resources": {
+            "queued": 0,
+            "device": 0,
+            "context": 1,
+            "stream": 1,
+            "correlation": 29,
+            "registers per thread": 184,
+            "shared memory": 73728,
+            "blocks per SM": 2.0,
+            "warps per SM": 16.0,
+            "grid": [
+              78,
+              1,
+              1
+            ],
+            "block": [
+              256,
+              1,
+              1
+            ],
+            "est. achieved occupancy %": 25
+          },
+          "kernel_name": "void deep_gemm::sm89_fp8_fp4_mega_moe_l1<deep_gemm::MegaMoEFp8Fp4Gemm1Kernel<16, 512, 2048, 16, 64, 2, (deep_gemm::GatedActivation)1, (deep_gemm::w4fa8::FragmentPolicy)0, (deep_gemm::w4fa8::ALoadPolicy)0, 384, 256, 8, 78, 48, 8, 10240, 6, 1, 0, true, 850944ul, 580608ul, 842752ul, 863232ul, 42806272ul, 44116992ul, 128, 196608ul, true, false, false, true, false, false> >(deep_gemm::layout::SymBuffer<64u>, int, unsigned char const*, unsigned char const*, float, unsigned char const*, unsigned char const*, float, int, __ppu_bfloat16*, float, float, float, float, uint4*, unsigned char*, float*)",
+          "global_hashes": {
+            "x": "d3317097d51d147d3d3afee3a1574986b6bbfb90e78861be63c0dca0be469929",
+            "ids": "e2edfc13348a71456d101883ec5ec6f01ce0aa4a8123ac131ab2b86f6b2d1ee5",
+            "weights": "c7f96b3851749bc314a6fc50c6292b9fc3f73277cd4b610e604f004fb1ec0ae2"
+          },
+          "reference_error_max": 8.105428612958931e-06,
+          "pipeline_reduction_percent": -16.21421239072829,
+          "l1_reduction_percent": -29.279646743947076
+        },
+        "model-128": {
+          "status": "pass",
+          "tokens_per_rank": 128,
+          "graph_forwards": 16,
+          "pipeline_max_rank_median_us": 603.7328243255615,
+          "l1_mean_us": 415.51846666666665,
+          "resources": {
+            "queued": 0,
+            "device": 0,
+            "context": 1,
+            "stream": 1,
+            "correlation": 59,
+            "registers per thread": 256,
+            "shared memory": 77824,
+            "blocks per SM": 2.0,
+            "warps per SM": 16.0,
+            "grid": [
+              78,
+              1,
+              1
+            ],
+            "block": [
+              256,
+              1,
+              1
+            ],
+            "est. achieved occupancy %": 25
+          },
+          "kernel_name": "void deep_gemm::sm89_fp8_fp4_mega_moe_l1<deep_gemm::MegaMoEFp8Fp4Gemm1Kernel<32, 512, 2048, 32, 64, 2, (deep_gemm::GatedActivation)1, (deep_gemm::w4fa8::FragmentPolicy)0, (deep_gemm::w4fa8::ALoadPolicy)0, 384, 256, 8, 78, 48, 8, 10240, 18, 6, 0, true, 850944ul, 580608ul, 842752ul, 863232ul, 42806272ul, 44116992ul, 128, 196608ul, true, false, false, true, false, false> >(deep_gemm::layout::SymBuffer<64u>, int, unsigned char const*, unsigned char const*, float, unsigned char const*, unsigned char const*, float, int, __ppu_bfloat16*, float, float, float, float, uint4*, unsigned char*, float*)",
+          "global_hashes": {
+            "x": "d65e2cae9c38d42b246644fdc99a8a1bbde97652598c51256d8ec6b52e8d8ec4",
+            "ids": "7049d40087c6fefe46b7f377d309c4e2c00701cc4423514b6610637dacf78a94",
+            "weights": "48331a58968224d2159484f06c9f3bb871f385a42b56c5a46264da25d51d53d3"
+          },
+          "reference_error_max": 7.31874278636635e-06,
+          "pipeline_reduction_percent": -10.662828867314754,
+          "l1_reduction_percent": -17.48423198886073
+        }
+      },
+      "rolling": {
+        "model-32": {
+          "status": "pass",
+          "tokens_per_rank": 32,
+          "graph_forwards": 16,
+          "pipeline_max_rank_median_us": 371.8850016593933,
+          "l1_mean_us": 205.66216666666668,
+          "resources": {
+            "queued": 0,
+            "device": 0,
+            "context": 1,
+            "stream": 1,
+            "correlation": 29,
+            "registers per thread": 224,
+            "shared memory": 58368,
+            "blocks per SM": 4.0,
+            "warps per SM": 16.0,
+            "grid": [
+              156,
+              1,
+              1
+            ],
+            "block": [
+              128,
+              1,
+              1
+            ],
+            "est. achieved occupancy %": 25
+          },
+          "kernel_name": "void deep_gemm::sm89_fp8_fp4_mega_moe_l1<deep_gemm::MegaMoEFp8Fp4Gemm1Kernel<16, 256, 2048, 16, 64, 3, (deep_gemm::GatedActivation)1, (deep_gemm::w4fa8::FragmentPolicy)1, (deep_gemm::w4fa8::ALoadPolicy)0, 384, 128, 8, 156, 48, 8, 10240, 6, 2, 0, true, 850944ul, 580608ul, 842752ul, 863232ul, 42806272ul, 44116992ul, 128, 196608ul, true, false, false, true, false, false> >(deep_gemm::layout::SymBuffer<64u>, int, unsigned char const*, unsigned char const*, float, unsigned char const*, unsigned char const*, float, int, __ppu_bfloat16*, float, float, float, float, uint4*, unsigned char*, float*)",
+          "global_hashes": {
+            "x": "d3317097d51d147d3d3afee3a1574986b6bbfb90e78861be63c0dca0be469929",
+            "ids": "e2edfc13348a71456d101883ec5ec6f01ce0aa4a8123ac131ab2b86f6b2d1ee5",
+            "weights": "c7f96b3851749bc314a6fc50c6292b9fc3f73277cd4b610e604f004fb1ec0ae2"
+          },
+          "reference_error_max": 8.105428612958931e-06,
+          "pipeline_reduction_percent": 1.7869331826890544,
+          "l1_reduction_percent": 2.7024857614509235
+        },
+        "model-128": {
+          "status": "pass",
+          "tokens_per_rank": 128,
+          "graph_forwards": 16,
+          "pipeline_max_rank_median_us": 531.6112637519836,
+          "l1_mean_us": 340.36018333333334,
+          "resources": {
+            "queued": 0,
+            "device": 0,
+            "context": 1,
+            "stream": 1,
+            "correlation": 59,
+            "registers per thread": 256,
+            "shared memory": 64512,
+            "blocks per SM": 4.0,
+            "warps per SM": 16.0,
+            "grid": [
+              156,
+              1,
+              1
+            ],
+            "block": [
+              128,
+              1,
+              1
+            ],
+            "est. achieved occupancy %": 25
+          },
+          "kernel_name": "void deep_gemm::sm89_fp8_fp4_mega_moe_l1<deep_gemm::MegaMoEFp8Fp4Gemm1Kernel<32, 256, 2048, 32, 64, 3, (deep_gemm::GatedActivation)1, (deep_gemm::w4fa8::FragmentPolicy)1, (deep_gemm::w4fa8::ALoadPolicy)0, 384, 128, 8, 156, 48, 8, 10240, 18, 6, 0, true, 850944ul, 580608ul, 842752ul, 863232ul, 42806272ul, 44116992ul, 128, 196608ul, true, false, false, true, false, false> >(deep_gemm::layout::SymBuffer<64u>, int, unsigned char const*, unsigned char const*, float, unsigned char const*, unsigned char const*, float, int, __ppu_bfloat16*, float, float, float, float, uint4*, unsigned char*, float*)",
+          "global_hashes": {
+            "x": "d65e2cae9c38d42b246644fdc99a8a1bbde97652598c51256d8ec6b52e8d8ec4",
+            "ids": "7049d40087c6fefe46b7f377d309c4e2c00701cc4423514b6610637dacf78a94",
+            "weights": "48331a58968224d2159484f06c9f3bb871f385a42b56c5a46264da25d51d53d3"
+          },
+          "reference_error_max": 7.31874278636635e-06,
+          "pipeline_reduction_percent": 2.556886201703412,
+          "l1_reduction_percent": 3.766118845970645
+        }
+      },
+      "warp32": {
+        "model-32": {
+          "status": "pass",
+          "tokens_per_rank": 32,
+          "graph_forwards": 16,
+          "pipeline_max_rank_median_us": 372.11906909942627,
+          "l1_mean_us": 206.590375,
+          "resources": {
+            "queued": 0,
+            "device": 0,
+            "context": 1,
+            "stream": 1,
+            "correlation": 29,
+            "registers per thread": 136,
+            "shared memory": 58368,
+            "blocks per SM": 3.0,
+            "warps per SM": 24.0,
+            "grid": [
+              117,
+              1,
+              1
+            ],
+            "block": [
+              256,
+              1,
+              1
+            ],
+            "est. achieved occupancy %": 38
+          },
+          "kernel_name": "void deep_gemm::sm89_fp8_fp4_mega_moe_l1<deep_gemm::MegaMoEFp8Fp4Gemm1Kernel<16, 256, 2048, 16, 32, 3, (deep_gemm::GatedActivation)1, (deep_gemm::w4fa8::FragmentPolicy)0, (deep_gemm::w4fa8::ALoadPolicy)0, 384, 256, 8, 117, 48, 8, 10240, 6, 1, 0, true, 850944ul, 580608ul, 842752ul, 863232ul, 42806272ul, 44116992ul, 128, 196608ul, true, false, false, true, false, false> >(deep_gemm::layout::SymBuffer<64u>, int, unsigned char const*, unsigned char const*, float, unsigned char const*, unsigned char const*, float, int, __ppu_bfloat16*, float, float, float, float, uint4*, unsigned char*, float*)",
+          "global_hashes": {
+            "x": "d3317097d51d147d3d3afee3a1574986b6bbfb90e78861be63c0dca0be469929",
+            "ids": "e2edfc13348a71456d101883ec5ec6f01ce0aa4a8123ac131ab2b86f6b2d1ee5",
+            "weights": "c7f96b3851749bc314a6fc50c6292b9fc3f73277cd4b610e604f004fb1ec0ae2"
+          },
+          "reference_error_max": 8.105428612958931e-06,
+          "pipeline_reduction_percent": 1.725117080869576,
+          "l1_reduction_percent": 2.2633560712769674
+        },
+        "model-128": {
+          "status": "pass",
+          "tokens_per_rank": 128,
+          "graph_forwards": 16,
+          "pipeline_max_rank_median_us": 605.9018671512604,
+          "l1_mean_us": 415.401725,
+          "resources": {
+            "queued": 0,
+            "device": 0,
+            "context": 1,
+            "stream": 1,
+            "correlation": 59,
+            "registers per thread": 184,
+            "shared memory": 64512,
+            "blocks per SM": 2.0,
+            "warps per SM": 16.0,
+            "grid": [
+              78,
+              1,
+              1
+            ],
+            "block": [
+              256,
+              1,
+              1
+            ],
+            "est. achieved occupancy %": 25
+          },
+          "kernel_name": "void deep_gemm::sm89_fp8_fp4_mega_moe_l1<deep_gemm::MegaMoEFp8Fp4Gemm1Kernel<32, 256, 2048, 32, 32, 3, (deep_gemm::GatedActivation)1, (deep_gemm::w4fa8::FragmentPolicy)0, (deep_gemm::w4fa8::ALoadPolicy)0, 384, 256, 8, 78, 48, 8, 10240, 18, 6, 0, true, 850944ul, 580608ul, 842752ul, 863232ul, 42806272ul, 44116992ul, 128, 196608ul, true, false, false, true, false, false> >(deep_gemm::layout::SymBuffer<64u>, int, unsigned char const*, unsigned char const*, float, unsigned char const*, unsigned char const*, float, int, __ppu_bfloat16*, float, float, float, float, uint4*, unsigned char*, float*)",
+          "global_hashes": {
+            "x": "d65e2cae9c38d42b246644fdc99a8a1bbde97652598c51256d8ec6b52e8d8ec4",
+            "ids": "7049d40087c6fefe46b7f377d309c4e2c00701cc4423514b6610637dacf78a94",
+            "weights": "48331a58968224d2159484f06c9f3bb871f385a42b56c5a46264da25d51d53d3"
+          },
+          "reference_error_max": 7.31874278636635e-06,
+          "pipeline_reduction_percent": -11.06040939524835,
+          "l1_reduction_percent": -17.45122429810886
+        }
+      },
+      "warp32-decode2": {
+        "model-32": {
+          "status": "pass",
+          "tokens_per_rank": 32,
+          "graph_forwards": 16,
+          "pipeline_max_rank_median_us": 371.0712492465973,
+          "l1_mean_us": 205.473175,
+          "resources": {
+            "queued": 0,
+            "device": 0,
+            "context": 1,
+            "stream": 1,
+            "correlation": 141,
+            "registers per thread": 136,
+            "shared memory": 58368,
+            "blocks per SM": 3.0,
+            "warps per SM": 24.0,
+            "grid": [
+              117,
+              1,
+              1
+            ],
+            "block": [
+              256,
+              1,
+              1
+            ],
+            "est. achieved occupancy %": 38
+          },
+          "kernel_name": "void deep_gemm::sm89_fp8_fp4_mega_moe_l1<deep_gemm::MegaMoEFp8Fp4Gemm1Kernel<16, 256, 2048, 16, 32, 3, (deep_gemm::GatedActivation)1, (deep_gemm::w4fa8::FragmentPolicy)0, (deep_gemm::w4fa8::ALoadPolicy)0, 384, 256, 8, 117, 48, 8, 10240, 6, 1, 0, true, 850944ul, 580608ul, 842752ul, 863232ul, 42806272ul, 44116992ul, 128, 196608ul, true, false, false, true, false, false> >(deep_gemm::layout::SymBuffer<64u>, int, unsigned char const*, unsigned char const*, float, unsigned char const*, unsigned char const*, float, int, __ppu_bfloat16*, float, float, float, float, uint4*, unsigned char*, float*)",
+          "global_hashes": {
+            "x": "d3317097d51d147d3d3afee3a1574986b6bbfb90e78861be63c0dca0be469929",
+            "ids": "e2edfc13348a71456d101883ec5ec6f01ce0aa4a8123ac131ab2b86f6b2d1ee5",
+            "weights": "c7f96b3851749bc314a6fc50c6292b9fc3f73277cd4b610e604f004fb1ec0ae2"
+          },
+          "reference_error_max": 8.105428612958931e-06,
+          "pipeline_reduction_percent": 2.0018413390655243,
+          "l1_reduction_percent": 2.7918965640137072
+        },
+        "model-128": {
+          "status": "pass",
+          "tokens_per_rank": 128,
+          "graph_forwards": 16,
+          "pipeline_max_rank_median_us": 599.6522009372711,
+          "l1_mean_us": 408.2223333333333,
+          "resources": {
+            "queued": 0,
+            "device": 0,
+            "context": 1,
+            "stream": 1,
+            "correlation": 171,
+            "registers per thread": 184,
+            "shared memory": 64512,
+            "blocks per SM": 2.0,
+            "warps per SM": 16.0,
+            "grid": [
+              78,
+              1,
+              1
+            ],
+            "block": [
+              256,
+              1,
+              1
+            ],
+            "est. achieved occupancy %": 25
+          },
+          "kernel_name": "void deep_gemm::sm89_fp8_fp4_mega_moe_l1<deep_gemm::MegaMoEFp8Fp4Gemm1Kernel<32, 256, 2048, 32, 32, 3, (deep_gemm::GatedActivation)1, (deep_gemm::w4fa8::FragmentPolicy)0, (deep_gemm::w4fa8::ALoadPolicy)0, 384, 256, 8, 78, 48, 8, 10240, 18, 6, 0, true, 850944ul, 580608ul, 842752ul, 863232ul, 42806272ul, 44116992ul, 128, 196608ul, true, false, false, true, false, false> >(deep_gemm::layout::SymBuffer<64u>, int, unsigned char const*, unsigned char const*, float, unsigned char const*, unsigned char const*, float, int, __ppu_bfloat16*, float, float, float, float, uint4*, unsigned char*, float*)",
+          "global_hashes": {
+            "x": "d65e2cae9c38d42b246644fdc99a8a1bbde97652598c51256d8ec6b52e8d8ec4",
+            "ids": "7049d40087c6fefe46b7f377d309c4e2c00701cc4423514b6610637dacf78a94",
+            "weights": "48331a58968224d2159484f06c9f3bb871f385a42b56c5a46264da25d51d53d3"
+          },
+          "reference_error_max": 7.31874278636635e-06,
+          "pipeline_reduction_percent": -9.914860048168972,
+          "l1_reduction_percent": -15.421313755571653
+        }
+      },
+      "warp32-decode2-m16": {
+        "model-32": {
+          "status": "pass",
+          "tokens_per_rank": 32,
+          "graph_forwards": 16,
+          "pipeline_max_rank_median_us": 371.2821900844574,
+          "l1_mean_us": 204.63090833333334,
+          "resources": {
+            "queued": 0,
+            "device": 0,
+            "context": 1,
+            "stream": 1,
+            "correlation": 29,
+            "registers per thread": 136,
+            "shared memory": 58368,
+            "blocks per SM": 3.0,
+            "warps per SM": 24.0,
+            "grid": [
+              117,
+              1,
+              1
+            ],
+            "block": [
+              256,
+              1,
+              1
+            ],
+            "est. achieved occupancy %": 38
+          },
+          "kernel_name": "void deep_gemm::sm89_fp8_fp4_mega_moe_l1<deep_gemm::MegaMoEFp8Fp4Gemm1Kernel<16, 256, 2048, 16, 32, 3, (deep_gemm::GatedActivation)1, (deep_gemm::w4fa8::FragmentPolicy)0, (deep_gemm::w4fa8::ALoadPolicy)0, 384, 256, 8, 117, 48, 8, 10240, 6, 1, 0, true, 850944ul, 580608ul, 842752ul, 863232ul, 42806272ul, 44116992ul, 128, 196608ul, true, false, false, true, false, false> >(deep_gemm::layout::SymBuffer<64u>, int, unsigned char const*, unsigned char const*, float, unsigned char const*, unsigned char const*, float, int, __ppu_bfloat16*, float, float, float, float, uint4*, unsigned char*, float*)",
+          "global_hashes": {
+            "x": "d3317097d51d147d3d3afee3a1574986b6bbfb90e78861be63c0dca0be469929",
+            "ids": "e2edfc13348a71456d101883ec5ec6f01ce0aa4a8123ac131ab2b86f6b2d1ee5",
+            "weights": "c7f96b3851749bc314a6fc50c6292b9fc3f73277cd4b610e604f004fb1ec0ae2"
+          },
+          "reference_error_max": 8.105428612958931e-06,
+          "pipeline_reduction_percent": 1.946132863297989,
+          "l1_reduction_percent": 3.190367776881353
+        },
+        "model-128": {
+          "status": "pass",
+          "tokens_per_rank": 128,
+          "graph_forwards": 16,
+          "pipeline_max_rank_median_us": 545.3390777111053,
+          "l1_mean_us": 354.0636166666667,
+          "resources": {
+            "queued": 0,
+            "device": 0,
+            "context": 1,
+            "stream": 1,
+            "correlation": 59,
+            "registers per thread": 248,
+            "shared memory": 64512,
+            "blocks per SM": 4.0,
+            "warps per SM": 16.0,
+            "grid": [
+              156,
+              1,
+              1
+            ],
+            "block": [
+              128,
+              1,
+              1
+            ],
+            "est. achieved occupancy %": 25
+          },
+          "kernel_name": "void deep_gemm::sm89_fp8_fp4_mega_moe_l1<deep_gemm::MegaMoEFp8Fp4Gemm1Kernel<32, 256, 2048, 32, 64, 3, (deep_gemm::GatedActivation)1, (deep_gemm::w4fa8::FragmentPolicy)0, (deep_gemm::w4fa8::ALoadPolicy)0, 384, 128, 8, 156, 48, 8, 10240, 18, 6, 0, true, 850944ul, 580608ul, 842752ul, 863232ul, 42806272ul, 44116992ul, 128, 196608ul, true, false, false, true, false, false> >(deep_gemm::layout::SymBuffer<64u>, int, unsigned char const*, unsigned char const*, float, unsigned char const*, unsigned char const*, float, int, __ppu_bfloat16*, float, float, float, float, uint4*, unsigned char*, float*)",
+          "global_hashes": {
+            "x": "d65e2cae9c38d42b246644fdc99a8a1bbde97652598c51256d8ec6b52e8d8ec4",
+            "ids": "7049d40087c6fefe46b7f377d309c4e2c00701cc4423514b6610637dacf78a94",
+            "weights": "48331a58968224d2159484f06c9f3bb871f385a42b56c5a46264da25d51d53d3"
+          },
+          "reference_error_max": 7.31874278636635e-06,
+          "pipeline_reduction_percent": 0.0406096872076267,
+          "l1_reduction_percent": -0.10840772728206716
+        },
+        "random-32": {
+          "status": "pass",
+          "tokens_per_rank": 32,
+          "graph_forwards": 16,
+          "pipeline_max_rank_median_us": 466.24407172203064,
+          "l1_mean_us": 290.90085,
+          "resources": {
+            "queued": 0,
+            "device": 0,
+            "context": 1,
+            "stream": 1,
+            "correlation": 109,
+            "registers per thread": 136,
+            "shared memory": 58368,
+            "blocks per SM": 3.0,
+            "warps per SM": 24.0,
+            "grid": [
+              117,
+              1,
+              1
+            ],
+            "block": [
+              256,
+              1,
+              1
+            ],
+            "est. achieved occupancy %": 38
+          },
+          "kernel_name": "void deep_gemm::sm89_fp8_fp4_mega_moe_l1<deep_gemm::MegaMoEFp8Fp4Gemm1Kernel<16, 256, 2048, 16, 32, 3, (deep_gemm::GatedActivation)1, (deep_gemm::w4fa8::FragmentPolicy)0, (deep_gemm::w4fa8::ALoadPolicy)0, 384, 256, 8, 117, 48, 8, 10240, 6, 1, 0, true, 850944ul, 580608ul, 842752ul, 863232ul, 42806272ul, 44116992ul, 128, 196608ul, true, false, false, true, false, false> >(deep_gemm::layout::SymBuffer<64u>, int, unsigned char const*, unsigned char const*, float, unsigned char const*, unsigned char const*, float, int, __ppu_bfloat16*, float, float, float, float, uint4*, unsigned char*, float*)",
+          "global_hashes": {
+            "x": "d3317097d51d147d3d3afee3a1574986b6bbfb90e78861be63c0dca0be469929",
+            "ids": "b32d24ce82b066f51704fc26ec26dd2622b61660eda6f0bbf04d3e9fec53e4ce",
+            "weights": "c7042748cbda2921b6d217915b7b0c0db448f6a19ca63bf46c6349a66808b877"
+          },
+          "reference_error_max": 8.528927179618506e-06,
+          "pipeline_reduction_percent": 1.2793443979545627,
+          "l1_reduction_percent": 1.790807378598136
+        },
+        "random-128": {
+          "status": "pass",
+          "tokens_per_rank": 128,
+          "graph_forwards": 16,
+          "pipeline_max_rank_median_us": 588.9887511730194,
+          "l1_mean_us": 372.3829,
+          "resources": {
+            "queued": 0,
+            "device": 0,
+            "context": 1,
+            "stream": 1,
+            "correlation": 139,
+            "registers per thread": 248,
+            "shared memory": 64512,
+            "blocks per SM": 4.0,
+            "warps per SM": 16.0,
+            "grid": [
+              156,
+              1,
+              1
+            ],
+            "block": [
+              128,
+              1,
+              1
+            ],
+            "est. achieved occupancy %": 25
+          },
+          "kernel_name": "void deep_gemm::sm89_fp8_fp4_mega_moe_l1<deep_gemm::MegaMoEFp8Fp4Gemm1Kernel<32, 256, 2048, 32, 64, 3, (deep_gemm::GatedActivation)1, (deep_gemm::w4fa8::FragmentPolicy)0, (deep_gemm::w4fa8::ALoadPolicy)0, 384, 128, 8, 156, 48, 8, 10240, 18, 6, 0, true, 850944ul, 580608ul, 842752ul, 863232ul, 42806272ul, 44116992ul, 128, 196608ul, true, false, false, true, false, false> >(deep_gemm::layout::SymBuffer<64u>, int, unsigned char const*, unsigned char const*, float, unsigned char const*, unsigned char const*, float, int, __ppu_bfloat16*, float, float, float, float, uint4*, unsigned char*, float*)",
+          "global_hashes": {
+            "x": "d65e2cae9c38d42b246644fdc99a8a1bbde97652598c51256d8ec6b52e8d8ec4",
+            "ids": "f7fe8fb3cc58e1a58e45fdabd4d5edbfc4fd1da3cc2fa899f0d427e5b711ff54",
+            "weights": "e68d38082df753619b7cff298bfb84995ab4c2752c1efcab916d766baea68ab1"
+          },
+          "reference_error_max": 7.873337763641963e-06,
+          "pipeline_reduction_percent": -0.01894284453405337,
+          "l1_reduction_percent": 0.009930547478387286
+        }
+      },
+      "warp32-decode2-m16-rolling-large": {
+        "model-32": {
+          "status": "pass",
+          "tokens_per_rank": 32,
+          "graph_forwards": 16,
+          "pipeline_max_rank_median_us": 370.7715719938278,
+          "l1_mean_us": 205.07220833333332,
+          "resources": {
+            "queued": 0,
+            "device": 0,
+            "context": 1,
+            "stream": 1,
+            "correlation": 29,
+            "registers per thread": 136,
+            "shared memory": 58368,
+            "blocks per SM": 3.0,
+            "warps per SM": 24.0,
+            "grid": [
+              117,
+              1,
+              1
+            ],
+            "block": [
+              256,
+              1,
+              1
+            ],
+            "est. achieved occupancy %": 38
+          },
+          "kernel_name": "void deep_gemm::sm89_fp8_fp4_mega_moe_l1<deep_gemm::MegaMoEFp8Fp4Gemm1Kernel<16, 256, 2048, 16, 32, 3, (deep_gemm::GatedActivation)1, (deep_gemm::w4fa8::FragmentPolicy)0, (deep_gemm::w4fa8::ALoadPolicy)0, 384, 256, 8, 117, 48, 8, 10240, 6, 1, 0, true, 850944ul, 580608ul, 842752ul, 863232ul, 42806272ul, 44116992ul, 128, 196608ul, true, false, false, true, false, false> >(deep_gemm::layout::SymBuffer<64u>, int, unsigned char const*, unsigned char const*, float, unsigned char const*, unsigned char const*, float, int, __ppu_bfloat16*, float, float, float, float, uint4*, unsigned char*, float*)",
+          "global_hashes": {
+            "x": "d3317097d51d147d3d3afee3a1574986b6bbfb90e78861be63c0dca0be469929",
+            "ids": "e2edfc13348a71456d101883ec5ec6f01ce0aa4a8123ac131ab2b86f6b2d1ee5",
+            "weights": "c7f96b3851749bc314a6fc50c6292b9fc3f73277cd4b610e604f004fb1ec0ae2"
+          },
+          "reference_error_max": 8.105428612958931e-06,
+          "pipeline_reduction_percent": 2.080984681546527,
+          "l1_reduction_percent": 2.981591443687015
+        },
+        "model-128": {
+          "status": "pass",
+          "tokens_per_rank": 128,
+          "graph_forwards": 16,
+          "pipeline_max_rank_median_us": 534.7559452056885,
+          "l1_mean_us": 343.19330833333333,
+          "resources": {
+            "queued": 0,
+            "device": 0,
+            "context": 1,
+            "stream": 1,
+            "correlation": 147,
+            "registers per thread": 256,
+            "shared memory": 64512,
+            "blocks per SM": 4.0,
+            "warps per SM": 16.0,
+            "grid": [
+              156,
+              1,
+              1
+            ],
+            "block": [
+              128,
+              1,
+              1
+            ],
+            "est. achieved occupancy %": 25
+          },
+          "kernel_name": "void deep_gemm::sm89_fp8_fp4_mega_moe_l1<deep_gemm::MegaMoEFp8Fp4Gemm1Kernel<32, 256, 2048, 32, 64, 3, (deep_gemm::GatedActivation)1, (deep_gemm::w4fa8::FragmentPolicy)1, (deep_gemm::w4fa8::ALoadPolicy)0, 384, 128, 8, 156, 48, 8, 10240, 18, 6, 0, true, 850944ul, 580608ul, 842752ul, 863232ul, 42806272ul, 44116992ul, 128, 196608ul, true, false, false, true, false, false> >(deep_gemm::layout::SymBuffer<64u>, int, unsigned char const*, unsigned char const*, float, unsigned char const*, unsigned char const*, float, int, __ppu_bfloat16*, float, float, float, float, uint4*, unsigned char*, float*)",
+          "global_hashes": {
+            "x": "d65e2cae9c38d42b246644fdc99a8a1bbde97652598c51256d8ec6b52e8d8ec4",
+            "ids": "7049d40087c6fefe46b7f377d309c4e2c00701cc4423514b6610637dacf78a94",
+            "weights": "48331a58968224d2159484f06c9f3bb871f385a42b56c5a46264da25d51d53d3"
+          },
+          "reference_error_max": 7.31874278636635e-06,
+          "pipeline_reduction_percent": 1.9804733721669132,
+          "l1_reduction_percent": 2.965077396661353
+        },
+        "random-32": {
+          "status": "pass",
+          "tokens_per_rank": 32,
+          "graph_forwards": 16,
+          "pipeline_max_rank_median_us": 466.0478085279465,
+          "l1_mean_us": 290.77975,
+          "resources": {
+            "queued": 0,
+            "device": 0,
+            "context": 1,
+            "stream": 1,
+            "correlation": 29,
+            "registers per thread": 136,
+            "shared memory": 58368,
+            "blocks per SM": 3.0,
+            "warps per SM": 24.0,
+            "grid": [
+              117,
+              1,
+              1
+            ],
+            "block": [
+              256,
+              1,
+              1
+            ],
+            "est. achieved occupancy %": 38
+          },
+          "kernel_name": "void deep_gemm::sm89_fp8_fp4_mega_moe_l1<deep_gemm::MegaMoEFp8Fp4Gemm1Kernel<16, 256, 2048, 16, 32, 3, (deep_gemm::GatedActivation)1, (deep_gemm::w4fa8::FragmentPolicy)0, (deep_gemm::w4fa8::ALoadPolicy)0, 384, 256, 8, 117, 48, 8, 10240, 6, 1, 0, true, 850944ul, 580608ul, 842752ul, 863232ul, 42806272ul, 44116992ul, 128, 196608ul, true, false, false, true, false, false> >(deep_gemm::layout::SymBuffer<64u>, int, unsigned char const*, unsigned char const*, float, unsigned char const*, unsigned char const*, float, int, __ppu_bfloat16*, float, float, float, float, uint4*, unsigned char*, float*)",
+          "global_hashes": {
+            "x": "d3317097d51d147d3d3afee3a1574986b6bbfb90e78861be63c0dca0be469929",
+            "ids": "b32d24ce82b066f51704fc26ec26dd2622b61660eda6f0bbf04d3e9fec53e4ce",
+            "weights": "c7042748cbda2921b6d217915b7b0c0db448f6a19ca63bf46c6349a66808b877"
+          },
+          "reference_error_max": 8.528927179618506e-06,
+          "pipeline_reduction_percent": 1.3209003819673604,
+          "l1_reduction_percent": 1.83169118222557
+        },
+        "random-128": {
+          "status": "pass",
+          "tokens_per_rank": 128,
+          "graph_forwards": 16,
+          "pipeline_max_rank_median_us": 576.5631198883057,
+          "l1_mean_us": 360.6376666666667,
+          "resources": {
+            "queued": 0,
+            "device": 0,
+            "context": 1,
+            "stream": 1,
+            "correlation": 59,
+            "registers per thread": 256,
+            "shared memory": 64512,
+            "blocks per SM": 4.0,
+            "warps per SM": 16.0,
+            "grid": [
+              156,
+              1,
+              1
+            ],
+            "block": [
+              128,
+              1,
+              1
+            ],
+            "est. achieved occupancy %": 25
+          },
+          "kernel_name": "void deep_gemm::sm89_fp8_fp4_mega_moe_l1<deep_gemm::MegaMoEFp8Fp4Gemm1Kernel<32, 256, 2048, 32, 64, 3, (deep_gemm::GatedActivation)1, (deep_gemm::w4fa8::FragmentPolicy)1, (deep_gemm::w4fa8::ALoadPolicy)0, 384, 128, 8, 156, 48, 8, 10240, 18, 6, 0, true, 850944ul, 580608ul, 842752ul, 863232ul, 42806272ul, 44116992ul, 128, 196608ul, true, false, false, true, false, false> >(deep_gemm::layout::SymBuffer<64u>, int, unsigned char const*, unsigned char const*, float, unsigned char const*, unsigned char const*, float, int, __ppu_bfloat16*, float, float, float, float, uint4*, unsigned char*, float*)",
+          "global_hashes": {
+            "x": "d65e2cae9c38d42b246644fdc99a8a1bbde97652598c51256d8ec6b52e8d8ec4",
+            "ids": "f7fe8fb3cc58e1a58e45fdabd4d5edbfc4fd1da3cc2fa899f0d427e5b711ff54",
+            "weights": "e68d38082df753619b7cff298bfb84995ab4c2752c1efcab916d766baea68ab1"
+          },
+          "reference_error_max": 7.873337763641963e-06,
+          "pipeline_reduction_percent": 2.091111893859343,
+          "l1_reduction_percent": 3.163691627098497
+        }
+      },
+      "warp32-interleave1-m16": {
+        "model-32": {
+          "status": "pass",
+          "tokens_per_rank": 32,
+          "graph_forwards": 16,
+          "pipeline_max_rank_median_us": 373.45218658447266,
+          "l1_mean_us": 208.26040833333334,
+          "resources": {
+            "queued": 0,
+            "device": 0,
+            "context": 1,
+            "stream": 1,
+            "correlation": 29,
+            "registers per thread": 136,
+            "shared memory": 58368,
+            "blocks per SM": 3.0,
+            "warps per SM": 24.0,
+            "grid": [
+              117,
+              1,
+              1
+            ],
+            "block": [
+              256,
+              1,
+              1
+            ],
+            "est. achieved occupancy %": 38
+          },
+          "kernel_name": "void deep_gemm::sm89_fp8_fp4_mega_moe_l1<deep_gemm::MegaMoEFp8Fp4Gemm1Kernel<16, 256, 2048, 16, 32, 3, (deep_gemm::GatedActivation)1, (deep_gemm::w4fa8::FragmentPolicy)0, (deep_gemm::w4fa8::ALoadPolicy)0, 384, 256, 8, 117, 48, 8, 10240, 6, 1, 0, true, 850944ul, 580608ul, 842752ul, 863232ul, 42806272ul, 44116992ul, 128, 196608ul, true, false, false, true, false, false> >(deep_gemm::layout::SymBuffer<64u>, int, unsigned char const*, unsigned char const*, float, unsigned char const*, unsigned char const*, float, int, __ppu_bfloat16*, float, float, float, float, uint4*, unsigned char*, float*)",
+          "global_hashes": {
+            "x": "d3317097d51d147d3d3afee3a1574986b6bbfb90e78861be63c0dca0be469929",
+            "ids": "e2edfc13348a71456d101883ec5ec6f01ce0aa4a8123ac131ab2b86f6b2d1ee5",
+            "weights": "c7f96b3851749bc314a6fc50c6292b9fc3f73277cd4b610e604f004fb1ec0ae2"
+          },
+          "reference_error_max": 8.105428612958931e-06,
+          "pipeline_reduction_percent": 1.3730470698447572,
+          "l1_reduction_percent": 1.4732735069314606
+        },
+        "model-128": {
+          "status": "pass",
+          "tokens_per_rank": 128,
+          "graph_forwards": 16,
+          "pipeline_max_rank_median_us": 545.4421937465668,
+          "l1_mean_us": 354.32626666666664,
+          "resources": {
+            "queued": 0,
+            "device": 0,
+            "context": 1,
+            "stream": 1,
+            "correlation": 59,
+            "registers per thread": 248,
+            "shared memory": 64512,
+            "blocks per SM": 4.0,
+            "warps per SM": 16.0,
+            "grid": [
+              156,
+              1,
+              1
+            ],
+            "block": [
+              128,
+              1,
+              1
+            ],
+            "est. achieved occupancy %": 25
+          },
+          "kernel_name": "void deep_gemm::sm89_fp8_fp4_mega_moe_l1<deep_gemm::MegaMoEFp8Fp4Gemm1Kernel<32, 256, 2048, 32, 64, 3, (deep_gemm::GatedActivation)1, (deep_gemm::w4fa8::FragmentPolicy)0, (deep_gemm::w4fa8::ALoadPolicy)0, 384, 128, 8, 156, 48, 8, 10240, 18, 6, 0, true, 850944ul, 580608ul, 842752ul, 863232ul, 42806272ul, 44116992ul, 128, 196608ul, true, false, false, true, false, false> >(deep_gemm::layout::SymBuffer<64u>, int, unsigned char const*, unsigned char const*, float, unsigned char const*, unsigned char const*, float, int, __ppu_bfloat16*, float, float, float, float, uint4*, unsigned char*, float*)",
+          "global_hashes": {
+            "x": "d65e2cae9c38d42b246644fdc99a8a1bbde97652598c51256d8ec6b52e8d8ec4",
+            "ids": "7049d40087c6fefe46b7f377d309c4e2c00701cc4423514b6610637dacf78a94",
+            "weights": "48331a58968224d2159484f06c9f3bb871f385a42b56c5a46264da25d51d53d3"
+          },
+          "reference_error_max": 7.31874278636635e-06,
+          "pipeline_reduction_percent": 0.021708756653637806,
+          "l1_reduction_percent": -0.182669730074414
+        }
+      }
+    },
+    "node1": {
+      "base": {
+        "model-32": {
+          "status": "pass",
+          "tokens_per_rank": 32,
+          "graph_forwards": 16,
+          "pipeline_max_rank_median_us": 376.1006146669388,
+          "l1_mean_us": 212.190475,
+          "resources": {
+            "queued": 0,
+            "device": 0,
+            "context": 1,
+            "stream": 1,
+            "correlation": 29,
+            "registers per thread": 184,
+            "shared memory": 58368,
+            "blocks per SM": 4.0,
+            "warps per SM": 16.0,
+            "grid": [
+              156,
+              1,
+              1
+            ],
+            "block": [
+              128,
+              1,
+              1
+            ],
+            "est. achieved occupancy %": 25
+          },
+          "kernel_name": "void deep_gemm::sm89_fp8_fp4_mega_moe_l1<deep_gemm::MegaMoEFp8Fp4Gemm1Kernel<16, 256, 2048, 16, 64, 3, (deep_gemm::GatedActivation)1, (deep_gemm::w4fa8::FragmentPolicy)0, (deep_gemm::w4fa8::ALoadPolicy)0, 384, 128, 8, 156, 48, 8, 10240, 6, 2, 0, true, 850944ul, 580608ul, 842752ul, 863232ul, 42806272ul, 44116992ul, 128, 196608ul, true, false, false, true, false, false> >(deep_gemm::layout::SymBuffer<64u>, int, unsigned char const*, unsigned char const*, float, unsigned char const*, unsigned char const*, float, int, __ppu_bfloat16*, float, float, float, float, uint4*, unsigned char*, float*)",
+          "global_hashes": {
+            "x": "d3317097d51d147d3d3afee3a1574986b6bbfb90e78861be63c0dca0be469929",
+            "ids": "e2edfc13348a71456d101883ec5ec6f01ce0aa4a8123ac131ab2b86f6b2d1ee5",
+            "weights": "c7f96b3851749bc314a6fc50c6292b9fc3f73277cd4b610e604f004fb1ec0ae2"
+          },
+          "reference_error_max": 8.105428612958931e-06,
+          "pipeline_reduction_percent": 0.0,
+          "l1_reduction_percent": 0.0
+        },
+        "model-128": {
+          "status": "pass",
+          "tokens_per_rank": 128,
+          "graph_forwards": 16,
+          "pipeline_max_rank_median_us": 545.8472073078156,
+          "l1_mean_us": 353.98194166666667,
+          "resources": {
+            "queued": 0,
+            "device": 0,
+            "context": 1,
+            "stream": 1,
+            "correlation": 59,
+            "registers per thread": 248,
+            "shared memory": 64512,
+            "blocks per SM": 4.0,
+            "warps per SM": 16.0,
+            "grid": [
+              156,
+              1,
+              1
+            ],
+            "block": [
+              128,
+              1,
+              1
+            ],
+            "est. achieved occupancy %": 25
+          },
+          "kernel_name": "void deep_gemm::sm89_fp8_fp4_mega_moe_l1<deep_gemm::MegaMoEFp8Fp4Gemm1Kernel<32, 256, 2048, 32, 64, 3, (deep_gemm::GatedActivation)1, (deep_gemm::w4fa8::FragmentPolicy)0, (deep_gemm::w4fa8::ALoadPolicy)0, 384, 128, 8, 156, 48, 8, 10240, 18, 6, 0, true, 850944ul, 580608ul, 842752ul, 863232ul, 42806272ul, 44116992ul, 128, 196608ul, true, false, false, true, false, false> >(deep_gemm::layout::SymBuffer<64u>, int, unsigned char const*, unsigned char const*, float, unsigned char const*, unsigned char const*, float, int, __ppu_bfloat16*, float, float, float, float, uint4*, unsigned char*, float*)",
+          "global_hashes": {
+            "x": "d65e2cae9c38d42b246644fdc99a8a1bbde97652598c51256d8ec6b52e8d8ec4",
+            "ids": "7049d40087c6fefe46b7f377d309c4e2c00701cc4423514b6610637dacf78a94",
+            "weights": "48331a58968224d2159484f06c9f3bb871f385a42b56c5a46264da25d51d53d3"
+          },
+          "reference_error_max": 7.31874278636635e-06,
+          "pipeline_reduction_percent": 0.0,
+          "l1_reduction_percent": 0.0
+        }
+      },
+      "interleave1": {
+        "model-32": {
+          "status": "pass",
+          "tokens_per_rank": 32,
+          "graph_forwards": 16,
+          "pipeline_max_rank_median_us": 375.97595155239105,
+          "l1_mean_us": 212.03676666666667,
+          "resources": {
+            "queued": 0,
+            "device": 0,
+            "context": 1,
+            "stream": 1,
+            "correlation": 30,
+            "registers per thread": 176,
+            "shared memory": 58368,
+            "blocks per SM": 4.0,
+            "warps per SM": 16.0,
+            "grid": [
+              156,
+              1,
+              1
+            ],
+            "block": [
+              128,
+              1,
+              1
+            ],
+            "est. achieved occupancy %": 25
+          },
+          "kernel_name": "void deep_gemm::sm89_fp8_fp4_mega_moe_l1<deep_gemm::MegaMoEFp8Fp4Gemm1Kernel<16, 256, 2048, 16, 64, 3, (deep_gemm::GatedActivation)1, (deep_gemm::w4fa8::FragmentPolicy)0, (deep_gemm::w4fa8::ALoadPolicy)0, 384, 128, 8, 156, 48, 8, 10240, 6, 2, 0, true, 850944ul, 580608ul, 842752ul, 863232ul, 42806272ul, 44116992ul, 128, 196608ul, true, false, false, true, false, false> >(deep_gemm::layout::SymBuffer<64u>, int, unsigned char const*, unsigned char const*, float, unsigned char const*, unsigned char const*, float, int, __ppu_bfloat16*, float, float, float, float, uint4*, unsigned char*, float*)",
+          "global_hashes": {
+            "x": "d3317097d51d147d3d3afee3a1574986b6bbfb90e78861be63c0dca0be469929",
+            "ids": "e2edfc13348a71456d101883ec5ec6f01ce0aa4a8123ac131ab2b86f6b2d1ee5",
+            "weights": "c7f96b3851749bc314a6fc50c6292b9fc3f73277cd4b610e604f004fb1ec0ae2"
+          },
+          "reference_error_max": 8.105428612958931e-06,
+          "pipeline_reduction_percent": 0.03314621398801121,
+          "l1_reduction_percent": 0.07243884690550928
+        },
+        "model-128": {
+          "status": "pass",
+          "tokens_per_rank": 128,
+          "graph_forwards": 16,
+          "pipeline_max_rank_median_us": 541.3881242275238,
+          "l1_mean_us": 350.58613333333335,
+          "resources": {
+            "queued": 0,
+            "device": 0,
+            "context": 1,
+            "stream": 1,
+            "correlation": 155,
+            "registers per thread": 248,
+            "shared memory": 64512,
+            "blocks per SM": 4.0,
+            "warps per SM": 16.0,
+            "grid": [
+              156,
+              1,
+              1
+            ],
+            "block": [
+              128,
+              1,
+              1
+            ],
+            "est. achieved occupancy %": 25
+          },
+          "kernel_name": "void deep_gemm::sm89_fp8_fp4_mega_moe_l1<deep_gemm::MegaMoEFp8Fp4Gemm1Kernel<32, 256, 2048, 32, 64, 3, (deep_gemm::GatedActivation)1, (deep_gemm::w4fa8::FragmentPolicy)0, (deep_gemm::w4fa8::ALoadPolicy)0, 384, 128, 8, 156, 48, 8, 10240, 18, 6, 0, true, 850944ul, 580608ul, 842752ul, 863232ul, 42806272ul, 44116992ul, 128, 196608ul, true, false, false, true, false, false> >(deep_gemm::layout::SymBuffer<64u>, int, unsigned char const*, unsigned char const*, float, unsigned char const*, unsigned char const*, float, int, __ppu_bfloat16*, float, float, float, float, uint4*, unsigned char*, float*)",
+          "global_hashes": {
+            "x": "d65e2cae9c38d42b246644fdc99a8a1bbde97652598c51256d8ec6b52e8d8ec4",
+            "ids": "7049d40087c6fefe46b7f377d309c4e2c00701cc4423514b6610637dacf78a94",
+            "weights": "48331a58968224d2159484f06c9f3bb871f385a42b56c5a46264da25d51d53d3"
+          },
+          "reference_error_max": 7.31874278636635e-06,
+          "pipeline_reduction_percent": 0.8169104871461164,
+          "l1_reduction_percent": 0.9593168276733843
+        }
+      },
+      "n512": {
+        "model-32": {
+          "status": "pass",
+          "tokens_per_rank": 32,
+          "graph_forwards": 16,
+          "pipeline_max_rank_median_us": 385.38531959056854,
+          "l1_mean_us": 220.054,
+          "resources": {
+            "queued": 0,
+            "device": 0,
+            "context": 1,
+            "stream": 1,
+            "correlation": 30,
+            "registers per thread": 184,
+            "shared memory": 110592,
+            "blocks per SM": 2.0,
+            "warps per SM": 16.0,
+            "grid": [
+              78,
+              1,
+              1
+            ],
+            "block": [
+              256,
+              1,
+              1
+            ],
+            "est. achieved occupancy %": 25
+          },
+          "kernel_name": "void deep_gemm::sm89_fp8_fp4_mega_moe_l1<deep_gemm::MegaMoEFp8Fp4Gemm1Kernel<16, 512, 2048, 16, 64, 3, (deep_gemm::GatedActivation)1, (deep_gemm::w4fa8::FragmentPolicy)0, (deep_gemm::w4fa8::ALoadPolicy)0, 384, 256, 8, 78, 48, 8, 10240, 6, 1, 0, true, 850944ul, 580608ul, 842752ul, 863232ul, 42806272ul, 44116992ul, 128, 196608ul, true, false, false, true, false, false> >(deep_gemm::layout::SymBuffer<64u>, int, unsigned char const*, unsigned char const*, float, unsigned char const*, unsigned char const*, float, int, __ppu_bfloat16*, float, float, float, float, uint4*, unsigned char*, float*)",
+          "global_hashes": {
+            "x": "d3317097d51d147d3d3afee3a1574986b6bbfb90e78861be63c0dca0be469929",
+            "ids": "e2edfc13348a71456d101883ec5ec6f01ce0aa4a8123ac131ab2b86f6b2d1ee5",
+            "weights": "c7f96b3851749bc314a6fc50c6292b9fc3f73277cd4b610e604f004fb1ec0ae2"
+          },
+          "reference_error_max": 8.105428612958931e-06,
+          "pipeline_reduction_percent": -2.4686758174676138,
+          "l1_reduction_percent": -3.7058802945796776
+        },
+        "model-128": {
+          "status": "pass",
+          "tokens_per_rank": 128,
+          "graph_forwards": 16,
+          "pipeline_max_rank_median_us": 557.9781234264374,
+          "l1_mean_us": 364.75626666666665,
+          "resources": {
+            "queued": 0,
+            "device": 0,
+            "context": 1,
+            "stream": 1,
+            "correlation": 227,
+            "registers per thread": 248,
+            "shared memory": 116736,
+            "blocks per SM": 2.0,
+            "warps per SM": 16.0,
+            "grid": [
+              78,
+              1,
+              1
+            ],
+            "block": [
+              256,
+              1,
+              1
+            ],
+            "est. achieved occupancy %": 25
+          },
+          "kernel_name": "void deep_gemm::sm89_fp8_fp4_mega_moe_l1<deep_gemm::MegaMoEFp8Fp4Gemm1Kernel<32, 512, 2048, 32, 64, 3, (deep_gemm::GatedActivation)1, (deep_gemm::w4fa8::FragmentPolicy)0, (deep_gemm::w4fa8::ALoadPolicy)0, 384, 256, 8, 78, 48, 8, 10240, 18, 6, 0, true, 850944ul, 580608ul, 842752ul, 863232ul, 42806272ul, 44116992ul, 128, 196608ul, true, false, false, true, false, false> >(deep_gemm::layout::SymBuffer<64u>, int, unsigned char const*, unsigned char const*, float, unsigned char const*, unsigned char const*, float, int, __ppu_bfloat16*, float, float, float, float, uint4*, unsigned char*, float*)",
+          "global_hashes": {
+            "x": "d65e2cae9c38d42b246644fdc99a8a1bbde97652598c51256d8ec6b52e8d8ec4",
+            "ids": "7049d40087c6fefe46b7f377d309c4e2c00701cc4423514b6610637dacf78a94",
+            "weights": "48331a58968224d2159484f06c9f3bb871f385a42b56c5a46264da25d51d53d3"
+          },
+          "reference_error_max": 7.31874278636635e-06,
+          "pipeline_reduction_percent": -2.2224014259325298,
+          "l1_reduction_percent": -3.0437499012720304
+        }
+      },
+      "s2": {
+        "model-32": {
+          "status": "pass",
+          "tokens_per_rank": 32,
+          "graph_forwards": 16,
+          "pipeline_max_rank_median_us": 406.51750564575195,
+          "l1_mean_us": 242.086475,
+          "resources": {
+            "queued": 0,
+            "device": 0,
+            "context": 1,
+            "stream": 1,
+            "correlation": 29,
+            "registers per thread": 184,
+            "shared memory": 38912,
+            "blocks per SM": 4.0,
+            "warps per SM": 16.0,
+            "grid": [
+              156,
+              1,
+              1
+            ],
+            "block": [
+              128,
+              1,
+              1
+            ],
+            "est. achieved occupancy %": 25
+          },
+          "kernel_name": "void deep_gemm::sm89_fp8_fp4_mega_moe_l1<deep_gemm::MegaMoEFp8Fp4Gemm1Kernel<16, 256, 2048, 16, 64, 2, (deep_gemm::GatedActivation)1, (deep_gemm::w4fa8::FragmentPolicy)0, (deep_gemm::w4fa8::ALoadPolicy)0, 384, 128, 8, 156, 48, 8, 10240, 6, 2, 0, true, 850944ul, 580608ul, 842752ul, 863232ul, 42806272ul, 44116992ul, 128, 196608ul, true, false, false, true, false, false> >(deep_gemm::layout::SymBuffer<64u>, int, unsigned char const*, unsigned char const*, float, unsigned char const*, unsigned char const*, float, int, __ppu_bfloat16*, float, float, float, float, uint4*, unsigned char*, float*)",
+          "global_hashes": {
+            "x": "d3317097d51d147d3d3afee3a1574986b6bbfb90e78861be63c0dca0be469929",
+            "ids": "e2edfc13348a71456d101883ec5ec6f01ce0aa4a8123ac131ab2b86f6b2d1ee5",
+            "weights": "c7f96b3851749bc314a6fc50c6292b9fc3f73277cd4b610e604f004fb1ec0ae2"
+          },
+          "reference_error_max": 8.105428612958931e-06,
+          "pipeline_reduction_percent": -8.0874345301853,
+          "l1_reduction_percent": -14.089228086227724
+        },
+        "model-128": {
+          "status": "pass",
+          "tokens_per_rank": 128,
+          "graph_forwards": 16,
+          "pipeline_max_rank_median_us": 561.0927939414978,
+          "l1_mean_us": 370.61485833333336,
+          "resources": {
+            "queued": 0,
+            "device": 0,
+            "context": 1,
+            "stream": 1,
+            "correlation": 139,
+            "registers per thread": 248,
+            "shared memory": 43008,
+            "blocks per SM": 4.0,
+            "warps per SM": 16.0,
+            "grid": [
+              156,
+              1,
+              1
+            ],
+            "block": [
+              128,
+              1,
+              1
+            ],
+            "est. achieved occupancy %": 25
+          },
+          "kernel_name": "void deep_gemm::sm89_fp8_fp4_mega_moe_l1<deep_gemm::MegaMoEFp8Fp4Gemm1Kernel<32, 256, 2048, 32, 64, 2, (deep_gemm::GatedActivation)1, (deep_gemm::w4fa8::FragmentPolicy)0, (deep_gemm::w4fa8::ALoadPolicy)0, 384, 128, 8, 156, 48, 8, 10240, 18, 6, 0, true, 850944ul, 580608ul, 842752ul, 863232ul, 42806272ul, 44116992ul, 128, 196608ul, true, false, false, true, false, false> >(deep_gemm::layout::SymBuffer<64u>, int, unsigned char const*, unsigned char const*, float, unsigned char const*, unsigned char const*, float, int, __ppu_bfloat16*, float, float, float, float, uint4*, unsigned char*, float*)",
+          "global_hashes": {
+            "x": "d65e2cae9c38d42b246644fdc99a8a1bbde97652598c51256d8ec6b52e8d8ec4",
+            "ids": "7049d40087c6fefe46b7f377d309c4e2c00701cc4423514b6610637dacf78a94",
+            "weights": "48331a58968224d2159484f06c9f3bb871f385a42b56c5a46264da25d51d53d3"
+          },
+          "reference_error_max": 7.31874278636635e-06,
+          "pipeline_reduction_percent": -2.793013581378445,
+          "l1_reduction_percent": -4.698803726640199
+        }
+      },
+      "s2-interleave1": {
+        "model-32": {
+          "status": "pass",
+          "tokens_per_rank": 32,
+          "graph_forwards": 16,
+          "pipeline_max_rank_median_us": 390.12250304222107,
+          "l1_mean_us": 225.43719166666668,
+          "resources": {
+            "queued": 0,
+            "device": 0,
+            "context": 1,
+            "stream": 1,
+            "correlation": 125,
+            "registers per thread": 176,
+            "shared memory": 38912,
+            "blocks per SM": 4.0,
+            "warps per SM": 16.0,
+            "grid": [
+              156,
+              1,
+              1
+            ],
+            "block": [
+              128,
+              1,
+              1
+            ],
+            "est. achieved occupancy %": 25
+          },
+          "kernel_name": "void deep_gemm::sm89_fp8_fp4_mega_moe_l1<deep_gemm::MegaMoEFp8Fp4Gemm1Kernel<16, 256, 2048, 16, 64, 2, (deep_gemm::GatedActivation)1, (deep_gemm::w4fa8::FragmentPolicy)0, (deep_gemm::w4fa8::ALoadPolicy)0, 384, 128, 8, 156, 48, 8, 10240, 6, 2, 0, true, 850944ul, 580608ul, 842752ul, 863232ul, 42806272ul, 44116992ul, 128, 196608ul, true, false, false, true, false, false> >(deep_gemm::layout::SymBuffer<64u>, int, unsigned char const*, unsigned char const*, float, unsigned char const*, unsigned char const*, float, int, __ppu_bfloat16*, float, float, float, float, uint4*, unsigned char*, float*)",
+          "global_hashes": {
+            "x": "d3317097d51d147d3d3afee3a1574986b6bbfb90e78861be63c0dca0be469929",
+            "ids": "e2edfc13348a71456d101883ec5ec6f01ce0aa4a8123ac131ab2b86f6b2d1ee5",
+            "weights": "c7f96b3851749bc314a6fc50c6292b9fc3f73277cd4b610e604f004fb1ec0ae2"
+          },
+          "reference_error_max": 8.105428612958931e-06,
+          "pipeline_reduction_percent": -3.7282279869974566,
+          "l1_reduction_percent": -6.242842270213433
+        },
+        "model-128": {
+          "status": "pass",
+          "tokens_per_rank": 128,
+          "graph_forwards": 16,
+          "pipeline_max_rank_median_us": 553.8178086280823,
+          "l1_mean_us": 363.53145,
+          "resources": {
+            "queued": 0,
+            "device": 0,
+            "context": 1,
+            "stream": 1,
+            "correlation": 155,
+            "registers per thread": 240,
+            "shared memory": 43008,
+            "blocks per SM": 4.0,
+            "warps per SM": 16.0,
+            "grid": [
+              156,
+              1,
+              1
+            ],
+            "block": [
+              128,
+              1,
+              1
+            ],
+            "est. achieved occupancy %": 25
+          },
+          "kernel_name": "void deep_gemm::sm89_fp8_fp4_mega_moe_l1<deep_gemm::MegaMoEFp8Fp4Gemm1Kernel<32, 256, 2048, 32, 64, 2, (deep_gemm::GatedActivation)1, (deep_gemm::w4fa8::FragmentPolicy)0, (deep_gemm::w4fa8::ALoadPolicy)0, 384, 128, 8, 156, 48, 8, 10240, 18, 6, 0, true, 850944ul, 580608ul, 842752ul, 863232ul, 42806272ul, 44116992ul, 128, 196608ul, true, false, false, true, false, false> >(deep_gemm::layout::SymBuffer<64u>, int, unsigned char const*, unsigned char const*, float, unsigned char const*, unsigned char const*, float, int, __ppu_bfloat16*, float, float, float, float, uint4*, unsigned char*, float*)",
+          "global_hashes": {
+            "x": "d65e2cae9c38d42b246644fdc99a8a1bbde97652598c51256d8ec6b52e8d8ec4",
+            "ids": "7049d40087c6fefe46b7f377d309c4e2c00701cc4423514b6610637dacf78a94",
+            "weights": "48331a58968224d2159484f06c9f3bb871f385a42b56c5a46264da25d51d53d3"
+          },
+          "reference_error_max": 7.31874278636635e-06,
+          "pipeline_reduction_percent": -1.4602257213293557,
+          "l1_reduction_percent": -2.6977388418095716
+        }
+      },
+      "warp32-interleave1-cache-scale-m16": {
+        "model-32": {
+          "status": "pass",
+          "tokens_per_rank": 32,
+          "graph_forwards": 16,
+          "pipeline_max_rank_median_us": 379.00030612945557,
+          "l1_mean_us": 213.91416666666666,
+          "resources": {
+            "queued": 0,
+            "device": 0,
+            "context": 1,
+            "stream": 1,
+            "correlation": 29,
+            "registers per thread": 136,
+            "shared memory": 58624,
+            "blocks per SM": 3.0,
+            "warps per SM": 24.0,
+            "grid": [
+              117,
+              1,
+              1
+            ],
+            "block": [
+              256,
+              1,
+              1
+            ],
+            "est. achieved occupancy %": 38
+          },
+          "kernel_name": "void deep_gemm::sm89_fp8_fp4_mega_moe_l1<deep_gemm::MegaMoEFp8Fp4Gemm1Kernel<16, 256, 2048, 16, 32, 3, (deep_gemm::GatedActivation)1, (deep_gemm::w4fa8::FragmentPolicy)0, (deep_gemm::w4fa8::ALoadPolicy)0, 384, 256, 8, 117, 48, 8, 10240, 6, 1, 0, true, 850944ul, 580608ul, 842752ul, 863232ul, 42806272ul, 44116992ul, 128, 196608ul, true, true, false, true, false, false> >(deep_gemm::layout::SymBuffer<64u>, int, unsigned char const*, unsigned char const*, float, unsigned char const*, unsigned char const*, float, int, __ppu_bfloat16*, float, float, float, float, uint4*, unsigned char*, float*)",
+          "global_hashes": {
+            "x": "d3317097d51d147d3d3afee3a1574986b6bbfb90e78861be63c0dca0be469929",
+            "ids": "e2edfc13348a71456d101883ec5ec6f01ce0aa4a8123ac131ab2b86f6b2d1ee5",
+            "weights": "c7f96b3851749bc314a6fc50c6292b9fc3f73277cd4b610e604f004fb1ec0ae2"
+          },
+          "reference_error_max": 8.105428612958931e-06,
+          "pipeline_reduction_percent": -0.7709882274679725,
+          "l1_reduction_percent": -0.8123322532110233
+        },
+        "model-128": {
+          "status": "pass",
+          "tokens_per_rank": 128,
+          "graph_forwards": 16,
+          "pipeline_max_rank_median_us": 545.740932226181,
+          "l1_mean_us": 353.38736666666665,
+          "resources": {
+            "queued": 0,
+            "device": 0,
+            "context": 1,
+            "stream": 1,
+            "correlation": 147,
+            "registers per thread": 248,
+            "shared memory": 64512,
+            "blocks per SM": 4.0,
+            "warps per SM": 16.0,
+            "grid": [
+              156,
+              1,
+              1
+            ],
+            "block": [
+              128,
+              1,
+              1
+            ],
+            "est. achieved occupancy %": 25
+          },
+          "kernel_name": "void deep_gemm::sm89_fp8_fp4_mega_moe_l1<deep_gemm::MegaMoEFp8Fp4Gemm1Kernel<32, 256, 2048, 32, 64, 3, (deep_gemm::GatedActivation)1, (deep_gemm::w4fa8::FragmentPolicy)0, (deep_gemm::w4fa8::ALoadPolicy)0, 384, 128, 8, 156, 48, 8, 10240, 18, 6, 0, true, 850944ul, 580608ul, 842752ul, 863232ul, 42806272ul, 44116992ul, 128, 196608ul, true, false, false, true, false, false> >(deep_gemm::layout::SymBuffer<64u>, int, unsigned char const*, unsigned char const*, float, unsigned char const*, unsigned char const*, float, int, __ppu_bfloat16*, float, float, float, float, uint4*, unsigned char*, float*)",
+          "global_hashes": {
+            "x": "d65e2cae9c38d42b246644fdc99a8a1bbde97652598c51256d8ec6b52e8d8ec4",
+            "ids": "7049d40087c6fefe46b7f377d309c4e2c00701cc4423514b6610637dacf78a94",
+            "weights": "48331a58968224d2159484f06c9f3bb871f385a42b56c5a46264da25d51d53d3"
+          },
+          "reference_error_max": 7.31874278636635e-06,
+          "pipeline_reduction_percent": 0.01946974908211274,
+          "l1_reduction_percent": 0.16796760795213528
+        }
+      }
+    }
+  }
+}

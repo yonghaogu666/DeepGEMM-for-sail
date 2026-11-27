@@ -1,0 +1,11 @@
+{
+  "torch": "2.11.0",
+  "source_commit": "56654944e66e222ef99301ed59874b6802f74d7d",
+  "device_kernel_source_changes": true,
+  "original_torch_dtype_header_sha256": "f4b46da1aad1ea10693212a1627776a0280c5f7de84e0546d829e8ea03c0bda8",
+  "shim_sha256": {
+    "CUDAContextLight.h": "cbff3add3beeaa59ea66f21bd8c95f962c363ee13cf2c642f929369aa36567a5",
+    "CUDAContext.h": "3675621c9c701aa12ee686d3f09aa71a01c4d582cb89195acf4d9867adddd4db",
+    "CUDADataType.h": "a645c2587837473ac895a2ca1da81bfbf9fa304ae37e89f253233e3afe0bd9a8"
+  }
+}

@@ -1,0 +1,26 @@
+{
+  "sglang-adapt-moe": "1b9e599397f54a6ca4d645d7179fd8cbd8edc4fe",
+  "DeepGEMM-small-m-20261127": "56654944e66e222ef99301ed59874b6802f74d7d",
+  "DeepGEMM-99a82d1": "99a82d1c65ab39293d0a04281f95e88a27976b71",
+  "package": {
+    "source_commit": "91142e3",
+    "extension": "/mimo/validation-022/package/deep_gemm/_C.cpython-312-x86_64-linux-gnu.so",
+    "sha256": "0692871c61fdc154e57045017ada975ec72aa88a8962c8c60c2369d70160eaa9",
+    "w4fa8_header_sha256": "7cb4620cc74cb22e5c946dd09ea79b8f12b1939c033a6553d9c2d066bff599e5"
+  },
+  "package/v2": {
+    "source_commit": "1cdfcd4",
+    "extension": "/mimo/validation-022/package/v2/deep_gemm/_C.cpython-312-x86_64-linux-gnu.so",
+    "sha256": "420c5d69288a2ea2fa249b3997fe4e51238a1c62ba93374921ba41712a30b864",
+    "w4fa8_header_sha256": "7cb4620cc74cb22e5c946dd09ea79b8f12b1939c033a6553d9c2d066bff599e5"
+  },
+  "package/v3": {
+    "source_commit": "5665494",
+    "extension": "/mimo/validation-022/package/v3/deep_gemm/_C.cpython-312-x86_64-linux-gnu.so",
+    "sha256": "5078e263560566533e9d102238f2bed2ba340dace7e90190df10732671f32826",
+    "w4fa8_header_sha256": "7cb4620cc74cb22e5c946dd09ea79b8f12b1939c033a6553d9c2d066bff599e5"
+  },
+  "hardware": "8 x T-Head ZW-M890P, 144GiB each, 39 Tensor CUs",
+  "model_checkpoint": "/mimo/MiMo-V3; seed42 random checkpoint regenerated with original generator",
+  "container_image_id": "sha256:943316a46fb8fdeecb932c0cf66f44966472910a81827b04deb338b4748d8e7b"
+}
