@@ -781,8 +781,25 @@ inline const MegaMoEPrecisionConfigs& get_mega_moe_precision_configs(
                 smem <= static_cast<int64_t>(device_runtime->get_prop()->sharedMemPerBlockOptin);
             g1_tile = Tile{16, use_wide ? 512 : 256, 128, 16, 64, 3};
         }
-        const auto g1 = w4a8_gemm_config(expected, 2 * intermediate, hidden, groups,
+        auto g1 = w4a8_gemm_config(expected, 2 * intermediate, hidden, groups,
                                         g1_tile, group_scales, predecoded);
+        // Limit launch-shape experiments to the measured MiMo decode path.
+        // Derive threads, storage and cooperative residency below from the
+        // modified tile, rather than changing a device template in isolation.
+        if (group_scales && !predecoded && ranks == 8 && experts == 384 &&
+            hidden == 2048 && intermediate == 5120 && capacity == 128 && tokens <= 128) {
+            const auto trial = get_env<std::string>("DG_MIMO_W4A8_TUNING");
+            if (trial.find("warp32") != std::string::npos)
+                g1.tile.warp_n = 32;
+            if (trial.find("n512") != std::string::npos) {
+                g1.tile.block_n = 512;
+                g1.tile.warp_n = 64;
+            }
+            if (trial.find("s2") != std::string::npos)
+                g1.tile.num_stages = 2;
+            if (trial == "rolling")
+                g1.fragment = w4fa8::FragmentPolicy::RollingK32;
+        }
         auto c = make_gemm1_config(ranks, experts, topk, capacity, hidden,
                                    sizeof(float) * (group_scales ? hidden / 128 : 1));
         c.group_activation_scales = group_scales;

@@ -28,6 +28,19 @@ namespace cutlass::gemm::kernel {
 
 using deep_gemm::GemmType;
 
+// Experimental scheduling controls. The default retains the existing path;
+// the MiMo L1 JIT experiment selects these without changing quantization or K
+// accumulation order. Independent N fragments can overlap decode latency.
+#ifndef DG_MIMO_DECODE_GROUP
+#define DG_MIMO_DECODE_GROUP 1
+#endif
+#ifndef DG_MIMO_DECODE_INTERLEAVE
+#define DG_MIMO_DECODE_INTERLEAVE 0
+#endif
+#ifndef DG_MIMO_DECODE_MAX_M
+#define DG_MIMO_DECODE_MAX_M 32
+#endif
+
 template <int ShapeN, int ShapeK, int BlockM, int BlockN, int BlockK, int WarpM, int WarpN, int WarpK, int kNumGroups,
           int kNumStages, GemmType kGemmType, int N_EXPAND = 1, bool ApplyInvScale = false,
           deep_gemm::w4fa8::FragmentPolicy Fragment = deep_gemm::w4fa8::FragmentPolicy::FullK,
@@ -38,6 +51,10 @@ public:
   static constexpr bool WideM = deep_gemm::w4fa8::uses_ring_a(WarpM);
   static constexpr bool Fused = (kGemmType == GemmType::MGroupedFused);
   static constexpr bool Compact = Fragment == deep_gemm::w4fa8::FragmentPolicy::RollingK32;
+  static constexpr bool ScheduleDecode = !Compact && !PredecodedWeights && GroupActivationScales &&
+      kGemmType == GemmType::MGroupedNoPad && N_EXPAND == 1 && WarpM <= DG_MIMO_DECODE_MAX_M &&
+      (DG_MIMO_DECODE_GROUP > 1 || DG_MIMO_DECODE_INTERLEAVE);
+  static constexpr int DecodeBatch = DG_MIMO_DECODE_GROUP < WarpN / 16 ? DG_MIMO_DECODE_GROUP : WarpN / 16;
   static_assert(!GroupActivationScales || BlockK == 128);
   static_assert(!CacheGroupScales || (GroupActivationScales && !Fused && !WideM && N_EXPAND == 1));
   static constexpr int DecodeN = WideM ? 1 : WarpN / 16;
@@ -897,7 +914,35 @@ public:
                   if constexpr (WarpM <= 64)
                     s2r_copy_A(ResidentA ? k_tile_idx : stage_idx, k_block);
 
-                  if constexpr (!PredecodedWeights) {
+                  if constexpr (ScheduleDecode) {
+                    static_assert((WarpN / 16) % DecodeBatch == 0);
+                    for_each(make_int_sequence<WarpN / (16 * DecodeBatch)>{}, [&](auto group) {
+                      constexpr int first_n = decltype(group)::value * DecodeBatch;
+                      CUTE_UNROLL
+                      for (int half = 0; half < 2; ++half) {
+                        // Give independent FP4 MMAs time to finish before the
+                        // dependent conversion reads their FP32 results.
+                        CUTE_UNROLL
+                        for (int j = 0; j < DecodeBatch; ++j) {
+                          auto decoded = decode_fragment(first_n + j, half);
+                          clear(decoded);
+                          fp4_mma_dequant(first_n + j, 2 * k_block + half);
+                        }
+                        CUTE_UNROLL
+                        for (int j = 0; j < DecodeBatch; ++j)
+                          quant_fp32C_to_e5m2B(first_n + j, k_block, half);
+                      }
+                      if constexpr (DG_MIMO_DECODE_INTERLEAVE) {
+                        CUTE_UNROLL
+                        for (int j = 0; j < DecodeBatch; ++j) {
+                          CUTE_UNROLL
+                          for (int mb = 0; mb < SliceM; ++mb)
+                            cute::gemm(tiled_mma, tCrA(_, mb, k_block), tCrB(_, first_n + j, k_block),
+                                       mma_accum(_, mb, first_n + j));
+                        }
+                      }
+                    });
+                  } else if constexpr (!PredecodedWeights) {
 #pragma unroll
                     for (int n_block = 0; n_block < WarpN / 16; n_block++) {
                       CUTE_UNROLL
@@ -914,7 +959,7 @@ public:
                   // Convert the whole warp N tile before consuming it, giving the
                   // compiler independent FP4 operations to hide conversion latency.
 #pragma unroll
-                  for (int n_block = 0; n_block < WarpN / 16; ++n_block) {
+                  for (int n_block = 0; n_block < (ScheduleDecode && DG_MIMO_DECODE_INTERLEAVE ? 0 : WarpN / 16); ++n_block) {
 #pragma unroll
                     for (int m_block = 0; m_block < SliceM; ++m_block) {
                       cute::gemm(tiled_mma, tCrA(_, m_block, k_block), tCrB(_, n_block, k_block),
