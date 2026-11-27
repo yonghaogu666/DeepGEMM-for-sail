@@ -799,7 +799,8 @@ inline const MegaMoEPrecisionConfigs& get_mega_moe_precision_configs(
             }
             if (selected_m && trial.find("s2") != std::string::npos)
                 g1.tile.num_stages = 2;
-            if (trial == "rolling")
+            if (trial == "rolling" ||
+                (trial.find("rolling-large") != std::string::npos && g1.tile.warp_m > 16))
                 g1.fragment = w4fa8::FragmentPolicy::RollingK32;
         }
         auto c = make_gemm1_config(ranks, experts, topk, capacity, hidden,
