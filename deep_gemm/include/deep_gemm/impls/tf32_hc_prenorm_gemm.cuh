@@ -835,6 +835,11 @@ tf32_hc_prenorm_gemm_device(
     constexpr int lB_BUF   = kB_CUBE_H * kB_CUBE_W * 2 * kKH;
     constexpr int lA_BYTES = 2 * lA_BUF * 2;
     float* sB = reinterpret_cast<float*>(buf_smem + lA_BYTES);
+    constexpr bool kBulkBranch = (kKernelVariant & (1u << 30)) != 0;
+    static_assert(!kBulkBranch || ((kKernelVariant & (1u << 28)) &&
+                                  (kKernelVariant & (1u << 25))), "Bulk Post requires MiMo partials");
+    auto* sBranch = reinterpret_cast<__ppu_bfloat16*>(buf_smem + lA_BYTES + 2 * lB_BUF * sizeof(float));
+
 
     constexpr uint32_t kKBlocks = SHAPE_K / BLOCK_K;
     constexpr uint32_t kKPerSplit = kKBlocks / kNumSplits;
@@ -845,13 +850,14 @@ tf32_hc_prenorm_gemm_device(
     const uint32_t kb0 = k_split_idx * kKPerSplit * BLOCK_K;
 
     float of[16], sq4[2], sq_l[2], x_f[32], Bl[8];
-    __ppu_bfloat16 xh[32];
+    __ppu_bfloat16 xh[32], branchh[32];
     #pragma unroll
     for (int i=0;i<4;++i) *(float4*)(of+i*4)=make_float4(0,0,0,0);
     sq4[0]=sq4[1]=0.f;
 
     cute::AiuDesc dA; dA.dim_h=num_tokens; dA.dim_w=SHAPE_K; dA.stride_w=SHAPE_K;
     cute::AiuDesc dB; dB.dim_h=SHAPE_N;    dB.dim_w=SHAPE_K; dB.stride_w=SHAPE_K;
+    cute::AiuDesc dBranch; dBranch.dim_h=num_tokens; dBranch.dim_w=4096; dBranch.stride_w=4096;
 
     auto ldA=[&](uint32_t s,int buf){
         if(tid==0){
@@ -859,6 +865,13 @@ tf32_hc_prenorm_gemm_device(
             for(int h=0;h<kKH;++h) AiuLoadATile::copy(
                 (void*)&(((__ppu_bfloat16*)buf_smem)[buf*lA_BUF+h*kATileElements]),
                 (const void*)x, dA, kb0+s*BLOCK_K+h*64, m_base);
+            if constexpr (kBulkBranch) {
+                #pragma unroll
+                for(int h=0;h<kKH;++h) AiuLoadATile::copy(
+                    (void*)&sBranch[buf*lA_BUF+h*kATileElements],
+                    (const void*)previous_branch, dBranch, (kb0+s*BLOCK_K+h*64) % 4096, m_base);
+            }
+
         }
     };
     auto ldB=[&](uint32_t s,int buf){
@@ -885,6 +898,7 @@ tf32_hc_prenorm_gemm_device(
             for(int i=0;i<32;++i){
                 const uint32_t index = base + (((i&30)<<1)^swizzle) + ((i&1)<<9);
                 xh[i] = reinterpret_cast<const __ppu_bfloat16*>(source)[index];
+                if constexpr (kBulkBranch) branchh[i] = sBranch[index];
             }
         } else {
             #pragma unroll
@@ -904,12 +918,14 @@ tf32_hc_prenorm_gemm_device(
             static_assert(BLOCK_M == 16 && SHAPE_K == 16384 && SHAPE_N == 8 &&
                           (kKernelVariant & (1u << 25)), "Post fusion requires MiMo partials");
             const uint32_t lane = tid & 31;
-            #pragma unroll 4
+            #pragma unroll
             for (int i = 0; i < 32; ++i) {
                 const uint32_t row = m_base + (tid >> 5) * 16 + (lane >> 2) + (i & 1) * 8;
                 const uint32_t column = global_k + (lane & 3) + (i >> 1) * 4;
                 if (row < num_tokens) {
-                    float branch = __bfloat162float(previous_branch[row * 4096 + column % 4096]);
+                    float branch;
+                    if constexpr (kBulkBranch) branch = __bfloat162float(branchh[i]);
+                    else branch = __bfloat162float(previous_branch[row * 4096 + column % 4096]);
                     float post = previous_post[row * 4 + column / 4096];
                     auto rounded = __float2bfloat16_rn(fmaf(branch, post, x_f[i]));
                     x_f[i] = __bfloat162float(rounded);
