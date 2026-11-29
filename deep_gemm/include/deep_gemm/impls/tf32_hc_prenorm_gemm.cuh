@@ -541,6 +541,22 @@ __device__ __forceinline__ void b_cube_pair_copy(
 }
 
 // Only the cached-A specialization owns a full FP32 A fragment.
+template <int Planes>
+__device__ __forceinline__ void mimo_b_cube_block_copy(
+    void* smem_ptr, const void* gmem_ptr, const cute::AiuDesc& desc, uint32_t kb) {
+    const uint32_t dst = static_cast<uint32_t>(__cvta_generic_to_shared(smem_ptr));
+    const uint64_t stride_w = uint64_t(desc.stride_w) * sizeof(float);
+    const uint64_t stride_n = 32 * sizeof(float);
+    const uint32_t dim_n = uint32_t(desc.dim_w) / 32;
+    const uint32_t start_n = kb / 32;
+    asm volatile(
+        "ppu.cp.async.aiu.bulk.tensor.shared.global.2d.tile.LLC::128B.padz.swzl.b32"
+        " [%0], [%1], {%2, %3, %4}, {%5, %6, %7}, {%8, %9}, {%10, %11, %12}, %13;\n"
+        :: "r"(dst), "l"(gmem_ptr), "r"(32), "r"(desc.dim_h), "r"(dim_n),
+           "r"(32), "r"(32), "r"(Planes), "l"(stride_w), "l"(stride_n),
+           "r"(0), "r"(0), "r"(start_n), "r"(0));
+}
+
 template <bool CachedA>
 struct WarpReuseAStorage {};
 template <>
@@ -844,10 +860,14 @@ tf32_hc_prenorm_gemm_device(
     auto ldB=[&](uint32_t s,int buf){
         if(tid==(BLOCK_M==16 ? 0 : 32)){
             uint32_t kb=kb0+s*BLOCK_K;
-            #pragma unroll
-            for(int c=0;c<2*kKH;++c)
-                AiuLoadB::copy((void*)&sB[buf*lB_BUF+c*kB_CUBE_H*kB_CUBE_W],
-                               (const void*)fn,dB,kb+c*kB_CUBE_W,0);
+            if constexpr (kKernelVariant & (1u << 27)) {
+                mimo_b_cube_block_copy<2 * kKH>(sB + buf * lB_BUF, fn, dB, kb);
+            } else {
+                #pragma unroll
+                for(int c=0;c<2*kKH;++c)
+                    AiuLoadB::copy((void*)&sB[buf*lB_BUF+c*kB_CUBE_H*kB_CUBE_W],
+                                   (const void*)fn,dB,kb+c*kB_CUBE_W,0);
+            }
         }
     };
     auto rdA=[&](int buf,int kh){
