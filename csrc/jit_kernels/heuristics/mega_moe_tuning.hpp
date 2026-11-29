@@ -32,6 +32,7 @@ struct BlockwiseScatterTuning {
 
 struct CombineTuning {
     bool push = false, preload_routes = false;
+    int threads = 0;
 };
 
 enum class W4A8InputSchedule { Wait, OverlapWeights, OverlapWeightsUnrollK };

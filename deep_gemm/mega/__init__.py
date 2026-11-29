@@ -648,6 +648,7 @@ def fp8_fp4_mega_moe(
     gemm2_tile: Optional[Tuple[int, int, int, int, int, int]] = None,
     gemm2_ctas: Optional[int] = None,
     gemm2_schedule: Optional[str] = None,
+    combine_tuning: Optional[Tuple[int, bool, bool]] = None,
 ) -> None:
     """Complete E4M3 x MXFP4 MoE, applying routing weights once in combine.
 
@@ -661,6 +662,9 @@ def fp8_fp4_mega_moe(
     gemm2_schedule selects independent N-fragment decode/consume scheduling
     (decode2/decode4/interleave2/interleave4). It keeps K accumulation order;
     RollingK32 kernels retain their compact path.
+    combine_tuning optionally selects (threads,push,preload_routes) for the
+    final reduction. All ranks must use the same push protocol, including
+    ranks with no local tokens. Defaults preserve the original path.
     """
     if not isinstance(sym_buffer, SymmBuffer) or sym_buffer.mma_type != 'fp8xfp4':
         raise TypeError("fp8_fp4_mega_moe requires SymmBuffer(mma_type='fp8xfp4')")
@@ -675,6 +679,11 @@ def fp8_fp4_mega_moe(
             raise ValueError("gemm2_tile must be a tuple of six positive integers")
     if gemm2_ctas is not None and (type(gemm2_ctas) is not int or gemm2_ctas <= 0):
         raise ValueError("gemm2_ctas must be a positive integer")
+    if combine_tuning is not None:
+        if (not isinstance(combine_tuning, tuple) or len(combine_tuning) != 3
+                or type(combine_tuning[0]) is not int or combine_tuning[0] not in (0,64,128,256,512,1024)
+                or any(type(x) is not bool for x in combine_tuning[1:])):
+            raise ValueError("combine_tuning must be (threads, push, preload_routes)")
     if gemm2_schedule not in (None, 'decode2', 'decode4', 'interleave2', 'interleave4'):
         raise ValueError("invalid gemm2_schedule")
     arguments = (
@@ -683,7 +692,7 @@ def fp8_fp4_mega_moe(
         sym_buffer.num_max_tokens_per_rank, sym_buffer.num_experts, sym_buffer.num_topk,
         activation, activation_clamp, fast_math, situ_beta, situ_linear_beta, activation_alpha,
         l1_weights_replicas, l2_weights_replicas, sym_buffer.staging_config, sym_buffer.quantization)
-    if gemm2_tile is None and gemm2_ctas is None and gemm2_schedule is None:
+    if gemm2_tile is None and gemm2_ctas is None and gemm2_schedule is None and combine_tuning is None:
         _C.fp8_fp4_mega_moe(*arguments)
     else:
-        _C.fp8_fp4_mega_moe_configured(*arguments, gemm2_tile, gemm2_ctas, gemm2_schedule)
+        _C.fp8_fp4_mega_moe_configured(*arguments, gemm2_tile, gemm2_ctas, gemm2_schedule, combine_tuning)

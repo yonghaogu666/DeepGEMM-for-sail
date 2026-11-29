@@ -67,7 +67,8 @@ inline MegaMoECombineRuntime::Args make_mega_moe_combine_args(
     const int hidden = y.size(1);
     const int push_ranks = policy.push ? config.num_ranks : 0;
     TORCH_CHECK(push_ranks <= layout::RoutedMoESignals::kMaxPushRanks);
-    const int threads = policy.push ? 256 : combine_num_threads(num_tokens, hidden);
+    const int threads = policy.threads ? policy.threads :
+                        (policy.push ? 256 : combine_num_threads(num_tokens, hidden));
     const bool preload_routes = policy.preload_routes && config.num_topk <= 32;
     return {
         {config.num_topk, false, false, push_ranks, preload_routes}, {dim3(std::max(num_tokens, 1), 1), dim3(threads), 0},

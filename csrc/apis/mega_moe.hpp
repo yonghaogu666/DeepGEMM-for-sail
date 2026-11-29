@@ -713,7 +713,8 @@ void fp8_fp4_mega_moe_configured(
     const std::optional<W4A8Weights>& l1_weights_replicas, const std::optional<W4A8Weights>& l2_weights_replicas,
     const std::array<int, 3>& staging_config, const std::optional<std::string>& quantization,
     const std::optional<Tile>& gemm2_tile, const std::optional<int>& gemm2_ctas,
-    const std::optional<std::string>& gemm2_schedule) {
+    const std::optional<std::string>& gemm2_schedule,
+    const std::optional<std::tuple<int, bool, bool>>& combine_tuning) {
     check_device();
     const auto activation_kind = parse_gated_activation(activation);
     const auto activation_params = check_mega_moe_activation(
@@ -804,6 +805,14 @@ void fp8_fp4_mega_moe_configured(
         configs.l2.decode_group = name.back() == '2' ? 2 : 4;
         configs.l2.decode_interleave = name.rfind("interleave", 0) == 0;
     }
+    if (combine_tuning) {
+        const auto& [threads, push, preload] = *combine_tuning;
+        TORCH_CHECK(threads == 0 || threads == 64 || threads == 128 ||
+                    threads == 256 || threads == 512 || threads == 1024,
+                    "Combine thread count must be 0(default),64,128,256,512 or1024");
+        // All ranks must select the same arrival protocol, including idle ranks.
+        configs.combine = {push, preload, threads};
+    }
     PredecodedWorkspace* workspace = nullptr;
     if (configs.l1.predecode_weights && !is_compile_only()) {
         const auto owner = py::cast(sym_buffer);
@@ -838,7 +847,7 @@ void fp8_fp4_mega_moe(
         sym_buffer_ptrs, rank_idx, num_max_tokens_per_rank, num_experts, num_topk,
         activation, activation_clamp_opt, fast_math, situ_beta_opt, situ_linear_beta_opt,
         activation_alpha_opt, l1_weights_replicas, l2_weights_replicas, staging_config,
-        quantization, std::nullopt, std::nullopt, std::nullopt);
+        quantization, std::nullopt, std::nullopt, std::nullopt, std::nullopt);
 }
 
 static void int8_int8_mega_moe(
