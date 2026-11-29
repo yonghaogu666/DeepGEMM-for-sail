@@ -790,7 +790,9 @@ inline const MegaMoEPrecisionConfigs& get_mega_moe_precision_configs(
         // Limit launch-shape experiments to the measured MiMo decode path.
         // Derive threads, storage and cooperative residency below from the
         // modified tile, rather than changing a device template in isolation.
-        if (group_scales && !predecoded && ranks == 8 && experts == 384 &&
+        if (group_scales && !predecoded &&
+            (ranks == 8 || (ranks == 16 && get_env<std::string>("DG_MIMO_W4A8_TUNING").find("ep16") != std::string::npos)) &&
+            experts == 384 &&
             hidden == 2048 && intermediate == 5120 && capacity == 128 && tokens <= 128) {
             const auto trial = get_env<std::string>("DG_MIMO_W4A8_TUNING");
             const bool small_only = trial.find("m16") != std::string::npos;
@@ -811,7 +813,9 @@ inline const MegaMoEPrecisionConfigs& get_mega_moe_precision_configs(
                                    sizeof(float) * (group_scales ? hidden / 128 : 1));
         c.group_activation_scales = group_scales;
         c.cache_group_scales = tuning.cache_group_scales;
-        if (group_scales && !predecoded && ranks == 8 && experts == 384 &&
+        if (group_scales && !predecoded &&
+            (ranks == 8 || (ranks == 16 && get_env<std::string>("DG_MIMO_W4A8_TUNING").find("ep16") != std::string::npos)) &&
+            experts == 384 &&
             hidden == 2048 && intermediate == 5120 && capacity == 128 && tokens <= 128) {
             const auto trial = get_env<std::string>("DG_MIMO_W4A8_TUNING");
             if ((trial.find("m16") == std::string::npos || g1.tile.warp_m == 16) &&
