@@ -398,6 +398,7 @@ public:
         bool overlap_prologue;
         bool nonpersistent = false;
         int b_cache_policy = 1;
+        bool round_to_bf16 = false;
     };
 
     struct GemmArguments {
@@ -462,7 +463,7 @@ public:
         return std::make_tuple(info.gemm_type, info.block_m, info.block_n, info.block_k,
                                info.warp_m, info.warp_n, info.warp_k, info.num_stages,
                                info.dense_s2_opt, is_aligned_n, use_packed_store, info.kernel_name, info.overlap_prologue,
-                               info.b_cache_policy, info.nonpersistent);
+                               info.b_cache_policy, info.nonpersistent, info.round_to_bf16);
     }
 
     static std::string generate_impl(const Args& args) {
@@ -472,7 +473,7 @@ public:
         const bool use_packed_store = shape_n % 2 == 0 &&
             reinterpret_cast<uintptr_t>(args.kernel_params.collective_epilogue_params.ptr_D) % (2 * sizeof(ElementOutput)) == 0;
 
-        return fmt::format(
+        return std::string(info.round_to_bf16 ? "#define DG_MIMO_BF16_ROUND_FP32 1\n" : "") + fmt::format(
             R"(
 #include <deep_gemm/impls/bf16_gemm_cute_free.cuh>
 
@@ -672,7 +673,8 @@ static bool gemv_dense_bf16(const torch::Tensor& lhs, const torch::Tensor& rhs,
 using ConfigTuple = std::tuple<int, int, int, int, int, int, int, std::tuple<int, int, int>>;
 template <typename ElementOutput>
 static void bf16_gemm_impl(const torch::Tensor& lhs, const torch::Tensor& rhs, const torch::Tensor& out, const int& m,
-                           const int& n, const int& k, std::optional<ConfigTuple> configs = std::nullopt) {
+                           const int& n, const int& k, std::optional<ConfigTuple> configs = std::nullopt,
+                           bool round_to_bf16 = false) {
     const int num_sms = get_num_tensor_sms_810e();
     // A GEMV grid can occupy every CU, so use the persistent tile scheduler
     // when the caller restricts the CU budget.
@@ -817,7 +819,7 @@ static void bf16_gemm_impl(const torch::Tensor& lhs, const torch::Tensor& rhs, c
         auto args = typename CuteRuntime::Args{
             .launch_info = {block_m, block_n, block_k, warp_m, warp_n, warp_k, /*dense_s2_opt=*/true, num_stages,
                             "Normal", "Default", cute_free_kernel_name, enable_sbo_overlap, overlap_on,
-                            nonpersistent, memory_policy.b_cache_policy},
+                            nonpersistent, memory_policy.b_cache_policy, round_to_bf16},
             .launch_args = {grid, block_cute_free, smem_cute_free},
             .kernel_params = params,
         };
