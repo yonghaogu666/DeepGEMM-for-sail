@@ -64,11 +64,11 @@ void tf32_mimo_ihc_gemm_nt(const torch::Tensor& a, const torch::Tensor& b,
     TORCH_CHECK(a.scalar_type() == torch::kBFloat16 && b.scalar_type() == torch::kFloat32 &&
                 d.scalar_type() == torch::kFloat32 && sqr_sum.scalar_type() == torch::kFloat32,
                 "MiMo IHC dtypes must be BF16/FP32/FP32/FP32");
-    TORCH_CHECK(a.device() == b.device() && a.device() == d.device() && a.device() == sqr_sum.device(),
+    TORCH_CHECK(a.is_cuda() && a.device() == b.device() && a.device() == d.device() && a.device() == sqr_sum.device(),
                 "MiMo IHC tensors must share a device");
     TORCH_CHECK(a.is_contiguous() && b.is_contiguous() && d.is_contiguous() && sqr_sum.is_contiguous(),
                 "MiMo IHC tensors must be contiguous");
-    TORCH_CHECK(d.sizes() == std::vector<int64_t>{m, n} && sqr_sum.sizes() == std::vector<int64_t>{m},
+    TORCH_CHECK((d.sizes() == std::vector<int64_t>{m, n} && sqr_sum.sizes() == std::vector<int64_t>{m}),
                 "MiMo IHC output shapes must be [M,8] and [M]");
     if (m == 0) return;
     tf32_hc_prenorm_gemm(a, b, d, sqr_sum, m, n, k, true);
