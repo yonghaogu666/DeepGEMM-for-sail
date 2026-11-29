@@ -382,7 +382,7 @@ static void tf32_mimo_ihc_post_partials(const torch::Tensor& lhs, const torch::T
     const std::string name = "tf32_mimo_ihc_post_partials";
     const auto args = Tf32MimoIhcPostRuntime::Args{
         .launch_info = {8, 16384, bm, bn, bk, splits, threads, stages, true, variant, name},
-        .launch_args = {dim3(ceil_div(m, bm), splits, 1), dim3(threads), smem},
+        .launch_args = {dim3(ceil_div(m, static_cast<int>(bm)), splits, 1), dim3(threads), smem},
         .kernel_args = {rhs.data_ptr<float>(), nullptr, nullptr, lhs.data_ptr(),
                        partials.data_ptr<float>(), squares.data_ptr<float>(), nullptr,
                        static_cast<uint32_t>(m), branch.data_ptr(), post.data_ptr<float>(), residual.data_ptr()},
