@@ -51,6 +51,28 @@ void tf32_hc_prenorm_gemm_nt(const torch::Tensor& a, const torch::Tensor& b, con
         DG_HOST_UNREACHABLE("Unsupported architecture");
     }
 }
+
+// Match the original PPU MiMo identity-IHC arithmetic, independently of the
+// generic HC primitive's tuning and round-to-even TF32 contract.
+void tf32_mimo_ihc_gemm_nt(const torch::Tensor& a, const torch::Tensor& b,
+                          const torch::Tensor& d, const torch::Tensor& sqr_sum) {
+    const auto& [m, k] = get_shape<2>(a);
+    const auto& [n, bk] = get_shape<2>(b);
+    TORCH_CHECK(is_ppu1v5_device(), "MiMo IHC path requires M890P");
+    TORCH_CHECK(m >= 0 && m <= 128 && n == 8 && k == 16384 && bk == k,
+                "MiMo IHC path requires M<=128, N8, K16384");
+    TORCH_CHECK(a.scalar_type() == torch::kBFloat16 && b.scalar_type() == torch::kFloat32 &&
+                d.scalar_type() == torch::kFloat32 && sqr_sum.scalar_type() == torch::kFloat32,
+                "MiMo IHC dtypes must be BF16/FP32/FP32/FP32");
+    TORCH_CHECK(a.device() == b.device() && a.device() == d.device() && a.device() == sqr_sum.device(),
+                "MiMo IHC tensors must share a device");
+    TORCH_CHECK(a.is_contiguous() && b.is_contiguous() && d.is_contiguous() && sqr_sum.is_contiguous(),
+                "MiMo IHC tensors must be contiguous");
+    TORCH_CHECK(d.sizes() == std::vector<int64_t>{m, n} && sqr_sum.sizes() == std::vector<int64_t>{m},
+                "MiMo IHC output shapes must be [M,8] and [M]");
+    if (m == 0) return;
+    tf32_hc_prenorm_gemm(a, b, d, sqr_sum, m, n, k, true);
+}
 #endif
 
 static void register_apis(pybind11::module_& m) {
@@ -58,6 +80,8 @@ static void register_apis(pybind11::module_& m) {
     // TF32 GEMMs
     m.def("tf32_hc_prenorm_gemm", &tf32_hc_prenorm_gemm_nt, py::arg("a"), py::arg("b"), py::arg("d"),
           py::arg("sqr_sum"), py::arg("num_splits") = std::nullopt, py::arg("configs") = std::nullopt);
+    m.def("tf32_mimo_ihc_gemm", &tf32_mimo_ihc_gemm_nt,
+          py::arg("a"), py::arg("b"), py::arg("d"), py::arg("sqr_sum"));
 #endif
 }
 

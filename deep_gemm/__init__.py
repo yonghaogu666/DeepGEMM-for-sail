@@ -108,6 +108,7 @@ from ._C import (
     m_grouped_gemm_w4a16_fused,
     # Hyperconnection kernels
     tf32_hc_prenorm_gemm,
+    tf32_mimo_ihc_gemm,
     mega_mhc,
     bf16_mega_gate,
     # Einsum kernels

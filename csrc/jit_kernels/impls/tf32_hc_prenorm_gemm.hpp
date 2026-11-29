@@ -151,9 +151,13 @@ static int64_t round_up_pow2(const int64_t& x) {
 }
 
 static void tf32_hc_prenorm_gemm(const torch::Tensor& lhs, const torch::Tensor& rhs, const torch::Tensor& out,
-                                 const torch::Tensor& sqr_sum, const int& m, const int& n, const int& k) {
+                                 const torch::Tensor& sqr_sum, const int& m, const int& n, const int& k,
+                                 const bool mimo_legacy = false) {
+    const auto selected = mimo_legacy
+        ? deep_gemm_tf32_common::PrenormConfig{64, 8, 64, 16, 128, 2, 32768, 1u << 24}
+        : deep_gemm_tf32_common::get_best_configs(m, n, k);
     const auto& [block_m, block_n, block_k, num_splits_i, num_threads_i, num_stages, smem_size, kernel_variant] =
-        deep_gemm_tf32_common::get_best_configs(m, n, k);
+        selected;
     const uint32_t num_splits = static_cast<uint32_t>(num_splits_i);
 
     constexpr bool fast_bf16_to_tf32 = true;
