@@ -654,7 +654,8 @@ def fp8_fp4_mega_moe(
     SiTU and OAI parameters follow fp4_fp4_mega_moe. situ_linear_beta=None
     disables the up softcap; activation_alpha applies only to OAI.
     gemm2_tile optionally selects (BM, BN, BK, WM, WN, stages) for blockwise
-    W4A8 GEMM2 only. gemm2_ctas optionally selects its independent CTA grid;
+    W4A8 GEMM2 only. gemm2_ctas optionally selects its final independent CTA
+    grid, bypassing the default occupancy multiplier;
     defaults preserve the original raw extension API.
     """
     if not isinstance(sym_buffer, SymmBuffer) or sym_buffer.mma_type != 'fp8xfp4':

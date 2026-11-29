@@ -790,7 +790,7 @@ void fp8_fp4_mega_moe_configured(
                     "GEMM2 CTA override must be between 1 and 8 times the device SM count");
         // GEMM2 has no cooperative inter-CTA barrier. Its scheduler strides by
         // gridDim.x, so this changes independent work ownership, not the math.
-        configs.l2.num_sms = *gemm2_ctas;
+        configs.l2.fixed_grid_ctas = *gemm2_ctas;
     }
     PredecodedWorkspace* workspace = nullptr;
     if (configs.l1.predecode_weights && !is_compile_only()) {

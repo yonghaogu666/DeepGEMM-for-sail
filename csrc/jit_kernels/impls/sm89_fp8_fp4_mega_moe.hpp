@@ -312,10 +312,16 @@ inline void fp8_fp4_mega_moe_impl(
     // GEMM2 consumes both GEMM1's output and the decoded W2 bank.
     if (workspace)
         DG_HGGC_RUNTIME_CHECK(hggcStreamWaitEvent(current_stream(), workspace->ready, 0));
-    const auto l2_args = make_fp8_fp4_linear2_args(
+    auto l2_args = make_fp8_fp4_linear2_args(
         second.first, second.second, base, buffer, rank_idx, config.dispatch, configs.l2);
-    launch_mega_moe_kernel<Linear2Runtime, false, 8>(
-        l2_args, gemm_profile("w4fa8_mma", rows, configs.expected_m, configs.l2));
+    if (configs.l2.fixed_grid_ctas > 0) {
+        l2_args.launch_args.grid_dim.x = configs.l2.fixed_grid_ctas;
+        launch_mega_moe_kernel<Linear2Runtime>(
+            l2_args, gemm_profile("w4fa8_mma", rows, configs.expected_m, configs.l2));
+    } else {
+        launch_mega_moe_kernel<Linear2Runtime, false, 8>(
+            l2_args, gemm_profile("w4fa8_mma", rows, configs.expected_m, configs.l2));
+    }
     combine_mega_moe(base, buffer, config.dispatch, sym_buffer, y, rank_idx, num_tokens, configs.combine);
 }
 

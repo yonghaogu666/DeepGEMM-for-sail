@@ -340,6 +340,8 @@ struct ScatterConfig {
     int warp_n = 0;
     int num_sms = 0, warp_k = 0;
     w4fa8::FragmentPolicy fragment = w4fa8::FragmentPolicy::FullK;
+    // Explicit final grid bypasses the normal occupancy multiplier.
+    int fixed_grid_ctas = 0;
 };
 
 inline int fp8_gemm1_smem_size(const Gemm1Config& c, bool blockwise) {
