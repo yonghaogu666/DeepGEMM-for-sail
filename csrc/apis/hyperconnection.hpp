@@ -110,7 +110,8 @@ void tf32_mimo_ihc_partials_nt(const torch::Tensor& a, const torch::Tensor& b,
 void tf32_mimo_ihc_post_partials_nt(const torch::Tensor& a, const torch::Tensor& branch,
                                    const torch::Tensor& post, const torch::Tensor& b,
                                    const torch::Tensor& residual,
-                                   const torch::Tensor& partials, const torch::Tensor& squares) {
+                                   const torch::Tensor& partials, const torch::Tensor& squares,
+                                   const bool materialize_residual = true) {
     const auto& [m, k] = get_shape<2>(a);
     const auto& [n, bk] = get_shape<2>(b);
     TORCH_CHECK(is_ppu1v5_device(), "MiMo IHC partials require M890P");
@@ -134,7 +135,7 @@ void tf32_mimo_ihc_post_partials_nt(const torch::Tensor& a, const torch::Tensor&
     TORCH_CHECK(branch.is_contiguous() && post.is_contiguous() && residual.is_contiguous() && (m == 0 || residual.data_ptr() != a.data_ptr()),
                 "MiMo Post tensors must be contiguous and residual must have separate storage");
     if (m == 0) return;
-    tf32_mimo_ihc_post_partials(a, branch, post, b, residual, partials, squares, m);
+    tf32_mimo_ihc_post_partials(a, branch, post, b, residual, partials, squares, m, materialize_residual);
 }
 #endif
 
@@ -148,7 +149,8 @@ static void register_apis(pybind11::module_& m) {
           py::arg("tuning") = std::nullopt);
     m.def("tf32_mimo_ihc_post_partials", &tf32_mimo_ihc_post_partials_nt,
           py::arg("a"), py::arg("branch"), py::arg("post"), py::arg("b"),
-          py::arg("residual"), py::arg("partials"), py::arg("squares"));
+          py::arg("residual"), py::arg("partials"), py::arg("squares"),
+          py::arg("materialize_residual") = true);
     m.def("tf32_mimo_ihc_partials", &tf32_mimo_ihc_partials_nt,
           py::arg("a"), py::arg("b"), py::arg("partials"), py::arg("squares"),
           py::arg("narrow_mma") = false, py::arg("block_k") = 128, py::arg("bulk_b") = false);

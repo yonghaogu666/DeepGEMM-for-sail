@@ -375,9 +375,10 @@ static void tf32_mimo_ihc_post_partials(const torch::Tensor& lhs, const torch::T
                                       const torch::Tensor& post, const torch::Tensor& rhs,
                                       const torch::Tensor& residual,
                                       const torch::Tensor& partials, const torch::Tensor& squares,
-                                      const int m) {
+                                      const int m, const bool materialize_residual) {
     constexpr uint32_t bm = 16, bn = 8, bk = 128, splits = 16, threads = 32, stages = 2;
-    constexpr uint32_t variant = (1u << 24) | (1u << 25) | (1u << 28) | 3u;
+    const uint32_t variant = (1u << 24) | (1u << 25) | (1u << 28) | 3u |
+                             (materialize_residual ? 0u : 1u << 29);
     const int smem = deep_gemm_tf32_common::get_smem_config(bm, bn, bk, stages, variant);
     const std::string name = "tf32_mimo_ihc_post_partials";
     const auto args = Tf32MimoIhcPostRuntime::Args{

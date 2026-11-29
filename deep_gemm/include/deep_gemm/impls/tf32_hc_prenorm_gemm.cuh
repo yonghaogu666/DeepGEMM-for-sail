@@ -913,7 +913,8 @@ tf32_hc_prenorm_gemm_device(
                     float post = previous_post[row * 4 + column / 4096];
                     auto rounded = __float2bfloat16_rn(fmaf(branch, post, x_f[i]));
                     x_f[i] = __bfloat162float(rounded);
-                    residual[row * SHAPE_K + column] = rounded;
+                    if constexpr (!(kKernelVariant & (1u << 29)))
+                        residual[row * SHAPE_K + column] = rounded;
                 } else {
                     x_f[i] = 0.f;
                 }
