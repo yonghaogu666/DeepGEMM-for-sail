@@ -645,12 +645,15 @@ def fp8_fp4_mega_moe(
     situ_beta: Optional[float] = 4.0,
     situ_linear_beta: Optional[float] = 25.0,
     activation_alpha: Optional[float] = None,
+    gemm2_tile: Optional[Tuple[int, int, int, int, int, int]] = None,
 ) -> None:
     """Complete E4M3 x MXFP4 MoE, applying routing weights once in combine.
 
     Both GEMMs use the activation scale layout selected by sym_buffer.quantization.
     SiTU and OAI parameters follow fp4_fp4_mega_moe. situ_linear_beta=None
     disables the up softcap; activation_alpha applies only to OAI.
+    gemm2_tile optionally selects (BM, BN, BK, WM, WN, stages) for blockwise
+    W4A8 GEMM2 only; default preserves the original raw extension API.
     """
     if not isinstance(sym_buffer, SymmBuffer) or sym_buffer.mma_type != 'fp8xfp4':
         raise TypeError("fp8_fp4_mega_moe requires SymmBuffer(mma_type='fp8xfp4')")
@@ -659,9 +662,17 @@ def fp8_fp4_mega_moe(
     if activation != 'situ':
         situ_beta = None if situ_beta == 4.0 else situ_beta
         situ_linear_beta = None if situ_linear_beta == 25.0 else situ_linear_beta
-    _C.fp8_fp4_mega_moe(
+    if gemm2_tile is not None:
+        if (not isinstance(gemm2_tile, tuple) or len(gemm2_tile) != 6
+                or any(type(x) is not int or x <= 0 for x in gemm2_tile)):
+            raise ValueError("gemm2_tile must be a tuple of six positive integers")
+    arguments = (
         y, l1_weights, l2_weights, cumulative_local_expert_recv_stats,
         sym_buffer.buffer, sym_buffer.handle.buffer_ptrs, sym_buffer.group.rank(),
         sym_buffer.num_max_tokens_per_rank, sym_buffer.num_experts, sym_buffer.num_topk,
         activation, activation_clamp, fast_math, situ_beta, situ_linear_beta, activation_alpha,
         l1_weights_replicas, l2_weights_replicas, sym_buffer.staging_config, sym_buffer.quantization)
+    if gemm2_tile is None:
+        _C.fp8_fp4_mega_moe(*arguments)
+    else:
+        _C.fp8_fp4_mega_moe_configured(*arguments, gemm2_tile)

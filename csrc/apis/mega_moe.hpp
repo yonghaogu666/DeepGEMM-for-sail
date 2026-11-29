@@ -702,7 +702,7 @@ void bf16_fp4_mega_moe(
 }
 
 
-void fp8_fp4_mega_moe(
+void fp8_fp4_mega_moe_configured(
     const Tensor& y, const W4A8Weights& l1_weights_tuple, const W4A8Weights& l2_weights_tuple,
     const OptTensor& cumulative_local_expert_recv_stats, const Tensor& sym_buffer,
     const std::vector<int64_t>& sym_buffer_ptrs, const int& rank_idx, const int& num_max_tokens_per_rank,
@@ -711,7 +711,8 @@ void fp8_fp4_mega_moe(
     const std::optional<float>& situ_beta_opt, const std::optional<float>& situ_linear_beta_opt,
     const std::optional<float>& activation_alpha_opt,
     const std::optional<W4A8Weights>& l1_weights_replicas, const std::optional<W4A8Weights>& l2_weights_replicas,
-    const std::array<int, 3>& staging_config, const std::optional<std::string>& quantization) {
+    const std::array<int, 3>& staging_config, const std::optional<std::string>& quantization,
+    const std::optional<Tile>& gemm2_tile) {
     check_device();
     const auto activation_kind = parse_gated_activation(activation);
     const auto activation_params = check_mega_moe_activation(
@@ -754,9 +755,36 @@ void fp8_fp4_mega_moe(
                     "Receive statistics must contain one INT32 per local physical expert on the output device");
     }
     check_routed_buffer(sym_buffer, l);
-    const auto& configs = get_mega_moe_precision_configs(
+    auto configs = get_mega_moe_precision_configs(
         routed_precision(precision), ranks, num_experts, num_topk, hidden, intermediate,
         num_max_tokens_per_rank, tokens, masters, activation, y.device().index());
+    if (gemm2_tile) {
+        // Experimental per-call override. Keep dispatch and GEMM1 unchanged;
+        // derive every GEMM2 launch/storage field from the validated tile.
+        TORCH_CHECK(configs.l2.group_activation_scales && !configs.l2.predecoded_weights,
+                    "GEMM2 tile override requires blockwise W4A8 without predecoded weights");
+        const auto selected = w4a8_gemm_config(configs.expected_m, hidden, intermediate, groups,
+                                              gemm2_tile, true, false);
+        auto& scatter = configs.l2;
+        if (groups >= 128)
+            TORCH_CHECK(selected.tile.block_m == scatter.block_m,
+                        "GEMM2 tile override cannot change dispatch metadata block size");
+        scatter.num_sms = selected.tile.num_sms;
+        scatter.block_m = selected.tile.block_m;
+        scatter.block_n = selected.tile.block_n;
+        scatter.block_k = selected.tile.block_k;
+        scatter.warp_m = selected.tile.warp_m;
+        scatter.warp_n = selected.tile.warp_n;
+        scatter.warp_k = selected.tile.warp_k;
+        scatter.num_stages = selected.tile.num_stages;
+        scatter.num_threads = w4fa8::get_num_threads(selected.tile);
+        scatter.smem_size = w4a8_scatter_smem_size(
+            selected.tile, intermediate, scatter.cache_group_scales, false);
+        TORCH_CHECK(scatter.num_threads > 0 && scatter.num_threads <= 1024 &&
+                    scatter.smem_size <= device_runtime->get_prop()->sharedMemPerBlockOptin,
+                    "GEMM2 tile override exceeds device launch resources");
+        scatter.fragment = selected.fragment;
+    }
     PredecodedWorkspace* workspace = nullptr;
     if (configs.l1.predecode_weights && !is_compile_only()) {
         const auto owner = py::cast(sym_buffer);
@@ -774,6 +802,24 @@ void fp8_fp4_mega_moe(
         activation_clamp_opt && std::isfinite(*activation_clamp_opt) ? *activation_clamp_opt : -1.0f,
         fast_math, activation_params.alpha, activation_params.beta, activation_params.linear_beta,
         configs, workspace, cumulative_local_expert_recv_stats);
+}
+
+void fp8_fp4_mega_moe(
+    const Tensor& y, const W4A8Weights& l1_weights_tuple, const W4A8Weights& l2_weights_tuple,
+    const OptTensor& cumulative_local_expert_recv_stats, const Tensor& sym_buffer,
+    const std::vector<int64_t>& sym_buffer_ptrs, const int& rank_idx, const int& num_max_tokens_per_rank,
+    const int& num_experts, const int& num_topk,
+    const std::string& activation, const std::optional<float>& activation_clamp_opt, const bool& fast_math,
+    const std::optional<float>& situ_beta_opt, const std::optional<float>& situ_linear_beta_opt,
+    const std::optional<float>& activation_alpha_opt,
+    const std::optional<W4A8Weights>& l1_weights_replicas, const std::optional<W4A8Weights>& l2_weights_replicas,
+    const std::array<int, 3>& staging_config, const std::optional<std::string>& quantization) {
+    fp8_fp4_mega_moe_configured(
+        y, l1_weights_tuple, l2_weights_tuple, cumulative_local_expert_recv_stats, sym_buffer,
+        sym_buffer_ptrs, rank_idx, num_max_tokens_per_rank, num_experts, num_topk,
+        activation, activation_clamp_opt, fast_math, situ_beta_opt, situ_linear_beta_opt,
+        activation_alpha_opt, l1_weights_replicas, l2_weights_replicas, staging_config,
+        quantization, std::nullopt);
 }
 
 static void int8_int8_mega_moe(
@@ -828,6 +874,7 @@ static void int8_int8_mega_moe(
 
 static void register_apis(pybind11::module_& m) {
     m.def("fp8_fp4_mega_moe", &fp8_fp4_mega_moe);
+    m.def("fp8_fp4_mega_moe_configured", &fp8_fp4_mega_moe_configured);
     m.def("bf16_fp4_mega_moe", &bf16_fp4_mega_moe);
     m.def("fp8_fp8_mega_moe", &fp8_fp8_mega_moe);
     m.def("fp4_fp4_mega_moe", &fp4_fp4_mega_moe);
