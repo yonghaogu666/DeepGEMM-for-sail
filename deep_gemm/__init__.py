@@ -109,7 +109,7 @@ from ._C import (
     # Hyperconnection kernels
     tf32_hc_prenorm_gemm,
     tf32_mimo_ihc_gemm,
-        tf32_mimo_ihc_partials,
+    tf32_mimo_ihc_partials,
     mega_mhc,
     bf16_mega_gate,
     # Einsum kernels
