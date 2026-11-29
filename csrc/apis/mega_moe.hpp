@@ -712,7 +712,8 @@ void fp8_fp4_mega_moe_configured(
     const std::optional<float>& activation_alpha_opt,
     const std::optional<W4A8Weights>& l1_weights_replicas, const std::optional<W4A8Weights>& l2_weights_replicas,
     const std::array<int, 3>& staging_config, const std::optional<std::string>& quantization,
-    const std::optional<Tile>& gemm2_tile, const std::optional<int>& gemm2_ctas) {
+    const std::optional<Tile>& gemm2_tile, const std::optional<int>& gemm2_ctas,
+    const std::optional<std::string>& gemm2_schedule) {
     check_device();
     const auto activation_kind = parse_gated_activation(activation);
     const auto activation_params = check_mega_moe_activation(
@@ -792,6 +793,17 @@ void fp8_fp4_mega_moe_configured(
         // gridDim.x, so this changes independent work ownership, not the math.
         configs.l2.fixed_grid_ctas = *gemm2_ctas;
     }
+    if (gemm2_schedule) {
+        TORCH_CHECK(configs.l2.group_activation_scales && !configs.l2.predecoded_weights &&
+                    configs.l2.warp_m <= 32,
+                    "GEMM2 decode scheduling requires small-row blockwise W4A8");
+        const auto& name = *gemm2_schedule;
+        TORCH_CHECK(name == "decode2" || name == "decode4" ||
+                    name == "interleave2" || name == "interleave4",
+                    "Unknown GEMM2 decode schedule");
+        configs.l2.decode_group = name.back() == '2' ? 2 : 4;
+        configs.l2.decode_interleave = name.rfind("interleave", 0) == 0;
+    }
     PredecodedWorkspace* workspace = nullptr;
     if (configs.l1.predecode_weights && !is_compile_only()) {
         const auto owner = py::cast(sym_buffer);
@@ -826,7 +838,7 @@ void fp8_fp4_mega_moe(
         sym_buffer_ptrs, rank_idx, num_max_tokens_per_rank, num_experts, num_topk,
         activation, activation_clamp_opt, fast_math, situ_beta_opt, situ_linear_beta_opt,
         activation_alpha_opt, l1_weights_replicas, l2_weights_replicas, staging_config,
-        quantization, std::nullopt, std::nullopt);
+        quantization, std::nullopt, std::nullopt, std::nullopt);
 }
 
 static void int8_int8_mega_moe(

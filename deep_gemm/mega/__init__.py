@@ -647,6 +647,7 @@ def fp8_fp4_mega_moe(
     activation_alpha: Optional[float] = None,
     gemm2_tile: Optional[Tuple[int, int, int, int, int, int]] = None,
     gemm2_ctas: Optional[int] = None,
+    gemm2_schedule: Optional[str] = None,
 ) -> None:
     """Complete E4M3 x MXFP4 MoE, applying routing weights once in combine.
 
@@ -657,6 +658,9 @@ def fp8_fp4_mega_moe(
     W4A8 GEMM2 only. gemm2_ctas optionally selects its final independent CTA
     grid, bypassing the default occupancy multiplier;
     defaults preserve the original raw extension API.
+    gemm2_schedule selects independent N-fragment decode/consume scheduling
+    (decode2/decode4/interleave2/interleave4). It keeps K accumulation order;
+    RollingK32 kernels retain their compact path.
     """
     if not isinstance(sym_buffer, SymmBuffer) or sym_buffer.mma_type != 'fp8xfp4':
         raise TypeError("fp8_fp4_mega_moe requires SymmBuffer(mma_type='fp8xfp4')")
@@ -671,13 +675,15 @@ def fp8_fp4_mega_moe(
             raise ValueError("gemm2_tile must be a tuple of six positive integers")
     if gemm2_ctas is not None and (type(gemm2_ctas) is not int or gemm2_ctas <= 0):
         raise ValueError("gemm2_ctas must be a positive integer")
+    if gemm2_schedule not in (None, 'decode2', 'decode4', 'interleave2', 'interleave4'):
+        raise ValueError("invalid gemm2_schedule")
     arguments = (
         y, l1_weights, l2_weights, cumulative_local_expert_recv_stats,
         sym_buffer.buffer, sym_buffer.handle.buffer_ptrs, sym_buffer.group.rank(),
         sym_buffer.num_max_tokens_per_rank, sym_buffer.num_experts, sym_buffer.num_topk,
         activation, activation_clamp, fast_math, situ_beta, situ_linear_beta, activation_alpha,
         l1_weights_replicas, l2_weights_replicas, sym_buffer.staging_config, sym_buffer.quantization)
-    if gemm2_tile is None and gemm2_ctas is None:
+    if gemm2_tile is None and gemm2_ctas is None and gemm2_schedule is None:
         _C.fp8_fp4_mega_moe(*arguments)
     else:
-        _C.fp8_fp4_mega_moe_configured(*arguments, gemm2_tile, gemm2_ctas)
+        _C.fp8_fp4_mega_moe_configured(*arguments, gemm2_tile, gemm2_ctas, gemm2_schedule)

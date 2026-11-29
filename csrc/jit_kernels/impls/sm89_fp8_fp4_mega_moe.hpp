@@ -104,7 +104,7 @@ static void __instantiate_kernel() {{
                 fuse_w4a8_group128_output(c), c.input_schedule != W4A8InputSchedule::Wait,
                 c.input_schedule == W4A8InputSchedule::OverlapWeightsUnrollK, args.launch_args.smem_size);
         } else {
-            return fmt::format(R"(
+            auto code = fmt::format(R"(
 #include <deep_gemm/impls/sm89_fp8_fp4_mega_moe.cuh>
 using Builder = deep_gemm::MegaMoEFp8Fp4Gemm2Kernel<{}, {}, {}, {}, {}, {}, {}, {}, deep_gemm::w4fa8::FragmentPolicy::{}, deep_gemm::w4fa8::ALoadPolicy::{}, {}, {}, {}, {}, {}>;
 using Kernel = typename Builder::Kernel;
@@ -117,6 +117,17 @@ static void __instantiate_kernel() {{
                 c.fragment == w4fa8::FragmentPolicy::FullK ? "FullK" : "RollingK32",
                 !w4fa8::uses_ring_a(c.warp_m) ? "Bulk" : "Ring2", c.num_threads, c.num_ranks,
                 c.group_activation_scales, c.cache_group_scales, c.predecoded_weights, args.launch_args.smem_size);
+            if (c.decode_group != 1 || c.decode_interleave) {
+                // Explicit source defines participate in the JIT key. This
+                // allows independent Graph variants without process-global
+                // compiler flags or stale binaries from another schedule.
+                code = fmt::format(
+                    "#define DG_MIMO_DECODE_GROUP {}\n"
+                    "#define DG_MIMO_DECODE_INTERLEAVE {}\n"
+                    "#define DG_MIMO_DECODE_MAX_M 32\n",
+                    c.decode_group, int(c.decode_interleave)) + code;
+            }
+            return code;
         }
     }
 
