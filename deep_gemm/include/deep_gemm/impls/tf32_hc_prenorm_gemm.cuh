@@ -540,7 +540,7 @@ __device__ __forceinline__ void b_cube_pair_copy(
            "r"(0), "r"(0), "r"(start_n), "r"(0));
 }
 
-// Only the cached-A specialization owns a full FP32 A fragment.
+// Keep the original per-plane layout while issuing one strided AIU request.
 template <int Planes>
 __device__ __forceinline__ void mimo_b_cube_block_copy(
     void* smem_ptr, const void* gmem_ptr, const cute::AiuDesc& desc, uint32_t kb) {
@@ -557,6 +557,7 @@ __device__ __forceinline__ void mimo_b_cube_block_copy(
            "r"(0), "r"(0), "r"(start_n), "r"(0));
 }
 
+// Only the cached-A specialization owns a full FP32 A fragment.
 template <bool CachedA>
 struct WarpReuseAStorage {};
 template <>
