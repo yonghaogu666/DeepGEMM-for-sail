@@ -828,6 +828,12 @@ inline const MegaMoEPrecisionConfigs& get_mega_moe_precision_configs(
         // retired mainloop storage, avoiding a separate pool traversal/launch.
         c.fused_group_quantization = group_scales && (tuning.gemm1.fused_group_quantization ||
             (!predecoded && expected <= 16 && g1.tile.block_m <= 32));
+        // Explicit EP16 experiment: reuse the already supported BF16-rounded
+        // activation/group-quant epilogue at the larger decode tile.
+        if (ranks == 16 && experts == 384 && hidden == 2048 && intermediate == 5120 &&
+            capacity == 128 && tokens == 128 && group_scales && !predecoded &&
+            get_env<std::string>("DG_MIMO_W4A8_TUNING").find("ep16-fused") != std::string::npos)
+            c.fused_group_quantization = true;
         c.dispatch.block_m = g1.tile.block_m;
         c.tile.block_m = g1.tile.block_m; c.tile.block_n = g1.tile.block_n; c.tile.block_k = g1.tile.block_k;
         c.tile.warp_m = g1.tile.warp_m; c.tile.warp_n = g1.tile.warp_n; c.warp_k = g1.tile.warp_k;
