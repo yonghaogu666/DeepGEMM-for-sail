@@ -6,6 +6,7 @@
 #include <hggc_runtime.h>
 #include <hggc/std/cstdint>
 #include <hggc_bf16.h>
+#include <hgrt/hggc_mma.hpp>
 
 #include <cutlass/cutlass.h>
 #include <cutlass/arch/arch.h>
