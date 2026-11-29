@@ -85,7 +85,8 @@ void tf32_mimo_ihc_gemm_nt(const torch::Tensor& a, const torch::Tensor& b,
 }
 
 void tf32_mimo_ihc_partials_nt(const torch::Tensor& a, const torch::Tensor& b,
-                              const torch::Tensor& partials, const torch::Tensor& squares) {
+                              const torch::Tensor& partials, const torch::Tensor& squares,
+                              const bool narrow_mma = false) {
     const auto& [m, k] = get_shape<2>(a);
     const auto& [n, bk] = get_shape<2>(b);
     TORCH_CHECK(is_ppu1v5_device(), "MiMo IHC partials require M890P");
@@ -101,7 +102,7 @@ void tf32_mimo_ihc_partials_nt(const torch::Tensor& a, const torch::Tensor& b,
     TORCH_CHECK((partials.sizes() == std::vector<int64_t>{m, 16, 8} && squares.sizes() == std::vector<int64_t>{m, 16}),
                 "MiMo IHC partial outputs must be [M,16,8] and [M,16]");
     if (m == 0) return;
-    tf32_mimo_ihc_partials(a, b, partials, squares, m);
+    tf32_mimo_ihc_partials(a, b, partials, squares, m, narrow_mma);
 }
 #endif
 
@@ -114,7 +115,8 @@ static void register_apis(pybind11::module_& m) {
           py::arg("a"), py::arg("b"), py::arg("d"), py::arg("sqr_sum"),
           py::arg("tuning") = std::nullopt);
     m.def("tf32_mimo_ihc_partials", &tf32_mimo_ihc_partials_nt,
-          py::arg("a"), py::arg("b"), py::arg("partials"), py::arg("squares"));
+          py::arg("a"), py::arg("b"), py::arg("partials"), py::arg("squares"),
+          py::arg("narrow_mma") = false);
 #endif
 }
 

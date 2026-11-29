@@ -257,9 +257,9 @@ static void tf32_hc_prenorm_gemm(const torch::Tensor& lhs, const torch::Tensor& 
 // allow the caller to combine the original serial reduction with its epilogue.
 static void tf32_mimo_ihc_partials(const torch::Tensor& lhs, const torch::Tensor& rhs,
                                  const torch::Tensor& partials, const torch::Tensor& squares,
-                                 const int m) {
+                                 const int m, const bool narrow_mma = false) {
     constexpr int bm = 16, bn = 8, bk = 128, splits = 16, threads = 32, stages = 2;
-    constexpr uint32_t variant = (1u << 24) | (1u << 25) | 3u;
+    const uint32_t variant = (1u << 24) | (1u << 25) | 3u | (narrow_mma ? 1u << 26 : 0u);
     const int smem = deep_gemm_tf32_common::get_smem_config(bm, bn, bk, stages, variant);
     const std::string name = "tf32_mimo_ihc_partials";
     const auto args = Tf32HcPrenormGemmRuntime::Args{

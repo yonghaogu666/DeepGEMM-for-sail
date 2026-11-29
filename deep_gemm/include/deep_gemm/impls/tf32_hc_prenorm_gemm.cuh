@@ -509,6 +509,12 @@ __device__ __forceinline__ void mma_tf32(float* d, const uint32_t* a, const uint
         d[0],d[1],d[2],d[3],d[4],d[5],d[6],d[7]);
 }
 
+__device__ __forceinline__ void mma_tf32_n8(float* d, const uint32_t* a, const uint32_t* b) {
+    cute::PPU0015_16x8x8_F32TF32TF32F32_TN::fma(
+        d[0], d[1], d[2], d[3], a[0], a[1], a[2], a[3], b[0], b[1],
+        d[0], d[1], d[2], d[3]);
+}
+
 __device__ __forceinline__ float reduce4(float x) {
     x += __shfl_xor_sync(0xffffffff, x, 2);
     x += __shfl_xor_sync(0xffffffff, x, 1);
@@ -894,6 +900,10 @@ tf32_hc_prenorm_gemm_device(
         float Bl[8];
         // MiMo publishes only N8. The second N16 MMA tile has no consumers.
         constexpr int kBGroups = (kKernelVariant & (1u << 24)) && SHAPE_N <= 16 ? 1 : 2;
+        constexpr bool kNarrowMma = (kKernelVariant & (1u << 26)) != 0;
+        static_assert(!kNarrowMma || ((kKernelVariant & (1u << 24)) && SHAPE_N == 8),
+                      "N8 MMA is restricted to the exact MiMo projection");
+        constexpr int kBValues = kNarrowMma ? 2 : kBGroups * 4;
         for(int ki=0;ki<8;++ki){
             const int gki=kh*8+ki;
             #pragma unroll
@@ -901,13 +911,17 @@ tf32_hc_prenorm_gemm_device(
             // Feed round-to-nearest-even TF32 bits directly to MMA.
             uint32_t b_tf32[8];
             #pragma unroll
-            for(int i=0;i<kBGroups*4;++i)
+            for(int i=0;i<kBValues;++i)
                 if constexpr ((kKernelVariant & (1u << 24)) != 0)
                     b_tf32[i] = static_cast<uint32_t>(__awmma_cnvt_tf32_f32_rna(Bl[i]));
                 else
                     b_tf32[i] = cutlass::NumericConverter<cutlass::tfloat32_t, float>::convert(Bl[i]).raw();
-            for(int j=0;j<kBGroups;++j)
-                mma_tf32(of+j*8, reinterpret_cast<const uint32_t*>(x_f+ki*4), b_tf32+j*4);
+            if constexpr (kNarrowMma) {
+                mma_tf32_n8(of, reinterpret_cast<const uint32_t*>(x_f+ki*4), b_tf32);
+            } else {
+                for(int j=0;j<kBGroups;++j)
+                    mma_tf32(of+j*8, reinterpret_cast<const uint32_t*>(x_f+ki*4), b_tf32+j*4);
+            }
         }
     };
 
