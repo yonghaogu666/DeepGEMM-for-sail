@@ -904,7 +904,7 @@ tf32_hc_prenorm_gemm_device(
             static_assert(BLOCK_M == 16 && SHAPE_K == 16384 && SHAPE_N == 8 &&
                           (kKernelVariant & (1u << 25)), "Post fusion requires MiMo partials");
             const uint32_t lane = tid & 31;
-            #pragma unroll
+            #pragma unroll 4
             for (int i = 0; i < 32; ++i) {
                 const uint32_t row = m_base + (tid >> 5) * 16 + (lane >> 2) + (i & 1) * 8;
                 const uint32_t column = global_k + (lane & 3) + (i >> 1) * 4;
