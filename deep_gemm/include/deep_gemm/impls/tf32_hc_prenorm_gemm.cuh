@@ -1047,7 +1047,7 @@ tf32_hc_prenorm_gemm_device(
         }
     }
 
-    if constexpr (kNumSplits > 1)
+    if constexpr (kNumSplits > 1 && (kKernelVariant & (1u << 25)) == 0)
     {
         // Reuse the head of the (fully consumed) A buffer as the "am I last" flag
         __syncthreads();
