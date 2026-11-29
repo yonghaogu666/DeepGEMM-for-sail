@@ -712,7 +712,7 @@ void fp8_fp4_mega_moe_configured(
     const std::optional<float>& activation_alpha_opt,
     const std::optional<W4A8Weights>& l1_weights_replicas, const std::optional<W4A8Weights>& l2_weights_replicas,
     const std::array<int, 3>& staging_config, const std::optional<std::string>& quantization,
-    const std::optional<Tile>& gemm2_tile) {
+    const std::optional<Tile>& gemm2_tile, const std::optional<int>& gemm2_ctas) {
     check_device();
     const auto activation_kind = parse_gated_activation(activation);
     const auto activation_params = check_mega_moe_activation(
@@ -785,6 +785,13 @@ void fp8_fp4_mega_moe_configured(
                     "GEMM2 tile override exceeds device launch resources");
         scatter.fragment = selected.fragment;
     }
+    if (gemm2_ctas) {
+        TORCH_CHECK(*gemm2_ctas > 0 && *gemm2_ctas <= 8 * get_num_sms(),
+                    "GEMM2 CTA override must be between 1 and 8 times the device SM count");
+        // GEMM2 has no cooperative inter-CTA barrier. Its scheduler strides by
+        // gridDim.x, so this changes independent work ownership, not the math.
+        configs.l2.num_sms = *gemm2_ctas;
+    }
     PredecodedWorkspace* workspace = nullptr;
     if (configs.l1.predecode_weights && !is_compile_only()) {
         const auto owner = py::cast(sym_buffer);
@@ -819,7 +826,7 @@ void fp8_fp4_mega_moe(
         sym_buffer_ptrs, rank_idx, num_max_tokens_per_rank, num_experts, num_topk,
         activation, activation_clamp_opt, fast_math, situ_beta_opt, situ_linear_beta_opt,
         activation_alpha_opt, l1_weights_replicas, l2_weights_replicas, staging_config,
-        quantization, std::nullopt);
+        quantization, std::nullopt, std::nullopt);
 }
 
 static void int8_int8_mega_moe(
