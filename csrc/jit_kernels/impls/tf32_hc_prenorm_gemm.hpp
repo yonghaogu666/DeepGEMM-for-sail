@@ -109,6 +109,101 @@ __global__ void {}(
     }
 };
 
+class Tf32MimoIhcPostRuntime final : public LaunchRuntime<Tf32MimoIhcPostRuntime> {
+public:
+    struct LaunchInfo {
+        uint32_t shape_n, shape_k;
+        uint32_t block_m, block_n, block_k;
+        uint32_t num_splits;
+        uint32_t num_threads, num_stages;
+        bool fast_bf16_to_tf32;
+        uint32_t kernel_variant;
+        std::string kernel_name;
+    };
+
+    // NOTES: the pointers are deliberately non-const, `launch_kernel` collects `void*` addresses of
+    // them and a `const T**` would not convert
+    struct KernelArguments {
+        float* rhs;     // `fn`, the FP32 weight
+        float* out;     // `d`
+        float* sqr_sum; // per-token squared sum
+        void* lhs;      // `x`, the BF16 activation
+        float* ws;
+        float* ws_s;
+        int* counter;
+        uint32_t num_tokens;
+        void* previous_branch;
+        float* previous_post;
+        void* residual;
+    };
+
+    struct Args {
+        LaunchInfo launch_info;
+        LaunchArgs launch_args;
+        KernelArguments kernel_args;
+    };
+
+    static std::string generate_impl(const Args& args) {
+        return fmt::format(
+            R"(
+#include <deep_gemm/impls/tf32_hc_prenorm_gemm.cuh>
+namespace deep_gemm {{
+
+constexpr uint32_t SHAPE_N = {};
+constexpr uint32_t SHAPE_K = {};
+constexpr uint32_t BLOCK_M = {};
+constexpr uint32_t BLOCK_N = {};
+constexpr uint32_t BLOCK_K = {};
+constexpr uint32_t NUM_SPLITS = {};
+constexpr uint32_t NUM_THREADS = {};
+constexpr uint32_t NUM_STAGES = {};
+constexpr bool FAST_BF16_TO_TF32 = {};
+constexpr uint32_t KERNEL_VARIANT = {};
+
+extern "C"
+#if defined(__HGGC_ARCH__) && __HGGC_ARCH__ >= 150
+__launch_bounds__(NUM_THREADS, 1)
+#else
+__launch_bounds__(NUM_THREADS, 2)
+#endif
+__global__ void {}(
+  const float* __restrict__ fn,
+  float* __restrict__ out,
+  float* __restrict__ sqrsum,
+  const __ppu_bfloat16* __restrict__ x,
+  const uint32_t num_tokens,
+  float* __restrict__ ws,
+  float* __restrict__ ws_s,
+  int* __restrict__ counter,
+  const __ppu_bfloat16* __restrict__ previous_branch,
+  const float* __restrict__ previous_post,
+  __ppu_bfloat16* __restrict__ residual
+) {{
+  tf32_hc_prenorm_gemm_device<
+    SHAPE_N, SHAPE_K,
+    BLOCK_M, BLOCK_N, BLOCK_K,
+    NUM_SPLITS,
+    FAST_BF16_TO_TF32,
+    NUM_THREADS, NUM_STAGES, KERNEL_VARIANT
+  >(fn, out, sqrsum, x, num_tokens, ws, ws_s, counter, previous_branch, previous_post, residual);
+}}
+}}
+)",
+            args.launch_info.shape_n, args.launch_info.shape_k, args.launch_info.block_m,
+            args.launch_info.block_n, args.launch_info.block_k, args.launch_info.num_splits,
+            args.launch_info.num_threads, args.launch_info.num_stages,
+            args.launch_info.fast_bf16_to_tf32, args.launch_info.kernel_variant, args.launch_info.kernel_name);
+    }
+
+    static void launch_impl(const KernelHandle& kernel, const LaunchConfigHandle& config, Args args) {
+        DG_HGGC_UNIFIED_CHECK(launch_kernel(kernel, config, args.kernel_args.rhs, args.kernel_args.out,
+                                    args.kernel_args.sqr_sum, args.kernel_args.lhs,
+                                    args.kernel_args.num_tokens,
+                                    args.kernel_args.ws, args.kernel_args.ws_s, args.kernel_args.counter,
+                                    args.kernel_args.previous_branch, args.kernel_args.previous_post, args.kernel_args.residual));
+    }
+};
+
 class Tf32HcRoundBRuntime final : public LaunchRuntime<Tf32HcRoundBRuntime> {
 public:
     struct Args { LaunchArgs launch_args; float* src; float* dst; uint32_t count; };
@@ -274,6 +369,27 @@ static void tf32_mimo_ihc_partials(const torch::Tensor& lhs, const torch::Tensor
     const auto code = Tf32HcPrenormGemmRuntime::generate(args);
     const auto runtime = compiler->build(name, code);
     Tf32HcPrenormGemmRuntime::launch(runtime, args);
+}
+
+static void tf32_mimo_ihc_post_partials(const torch::Tensor& lhs, const torch::Tensor& branch,
+                                      const torch::Tensor& post, const torch::Tensor& rhs,
+                                      const torch::Tensor& residual,
+                                      const torch::Tensor& partials, const torch::Tensor& squares,
+                                      const int m) {
+    constexpr uint32_t bm = 16, bn = 8, bk = 128, splits = 16, threads = 32, stages = 2;
+    constexpr uint32_t variant = (1u << 24) | (1u << 25) | (1u << 28) | 3u;
+    const int smem = deep_gemm_tf32_common::get_smem_config(bm, bn, bk, stages, variant);
+    const std::string name = "tf32_mimo_ihc_post_partials";
+    const auto args = Tf32MimoIhcPostRuntime::Args{
+        .launch_info = {8, 16384, bm, bn, bk, splits, threads, stages, true, variant, name},
+        .launch_args = {dim3(ceil_div(m, bm), splits, 1), dim3(threads), smem},
+        .kernel_args = {rhs.data_ptr<float>(), nullptr, nullptr, lhs.data_ptr(),
+                       partials.data_ptr<float>(), squares.data_ptr<float>(), nullptr,
+                       static_cast<uint32_t>(m), branch.data_ptr(), post.data_ptr<float>(), residual.data_ptr()},
+    };
+    const auto code = Tf32MimoIhcPostRuntime::generate(args);
+    const auto runtime = compiler->build(name, code);
+    Tf32MimoIhcPostRuntime::launch(runtime, args);
 }
 
 } // namespace deep_gemm

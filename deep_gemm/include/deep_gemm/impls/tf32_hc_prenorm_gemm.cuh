@@ -797,7 +797,10 @@ tf32_hc_prenorm_gemm_device(
     const uint32_t num_tokens,
     float* __restrict__ ws,
     float* __restrict__ ws_s,
-    int* __restrict__ counter) {
+    int* __restrict__ counter,
+    const __ppu_bfloat16* __restrict__ previous_branch = nullptr,
+    const float* __restrict__ previous_post = nullptr,
+    __ppu_bfloat16* __restrict__ residual = nullptr) {
 
     const uint32_t m_base = blockIdx.x * BLOCK_M;
     const uint32_t k_split_idx = blockIdx.y;
@@ -889,13 +892,32 @@ tf32_hc_prenorm_gemm_device(
                 xh[i]=((__ppu_bfloat16*)buf_smem)[((((((((((buf*lA_BUF+kh*kATileElements))+((((int)threadIdx.x)>>5)*1024))+((i&1)*512))+(((((int)threadIdx.x)&31)>>2)*64))+((((i>>4)+((((int)threadIdx.x)&31)>>4))&1)*32))+(((((i&15)>>3)+((((int)threadIdx.x)&15)>>3))&1)*16))+(((((i&7)>>2)+((((int)threadIdx.x)&7)>>2))&1)*8))+(((i&3)>>1)*4))+(((int)threadIdx.x)&3))];
         }
     };
-    auto cvtSq=[&](){
+    auto cvtSq=[&](uint32_t global_k){
         #pragma unroll
         for(int i=0;i<8;++i){
             uint2 raw=*(uint2*)(xh+i*4); float4 v_;
             ((float2*)(&v_))[0]=__bfloat1622float2((reinterpret_cast<__ppu_bfloat162*>(&raw))[0]);
             ((float2*)(&v_))[1]=__bfloat1622float2((reinterpret_cast<__ppu_bfloat162*>(&raw))[1]);
             *(float4*)(x_f+i*4)=v_;
+        }
+        if constexpr ((kKernelVariant & (1u << 28)) != 0) {
+            static_assert(BLOCK_M == 16 && SHAPE_K == 16384 && SHAPE_N == 8 &&
+                          (kKernelVariant & (1u << 25)), "Post fusion requires MiMo partials");
+            const uint32_t lane = tid & 31;
+            #pragma unroll
+            for (int i = 0; i < 32; ++i) {
+                const uint32_t row = m_base + (tid >> 5) * 16 + (lane >> 2) + (i & 1) * 8;
+                const uint32_t column = global_k + (lane & 3) + (i >> 1) * 4;
+                if (row < num_tokens) {
+                    float branch = __bfloat162float(previous_branch[row * 4096 + column % 4096]);
+                    float post = previous_post[row * 4 + column / 4096];
+                    auto rounded = __float2bfloat16_rn(fmaf(branch, post, x_f[i]));
+                    x_f[i] = __bfloat162float(rounded);
+                    residual[row * SHAPE_K + column] = rounded;
+                } else {
+                    x_f[i] = 0.f;
+                }
+            }
         }
         if constexpr ((kKernelVariant & (1u << 24)) != 0) {
             // Original EKK: add each pair of squares, then add that rounded
@@ -953,7 +975,7 @@ tf32_hc_prenorm_gemm_device(
         #pragma unroll
         for (int kh = 0; kh < kKH; ++kh) {
             if (is_mma_thread) {
-                rdA(0, kh); cvtSq(); doGemm(0, kh);
+                rdA(0, kh); cvtSq(kb0 + kh * 64); doGemm(0, kh);
             }
         }
     } else if constexpr ((kKernelVariant & 32) && NUM_STEPS <= 8) {
@@ -970,7 +992,7 @@ tf32_hc_prenorm_gemm_device(
             else cp_async_wait<0>();
             __syncthreads();
             #pragma unroll
-            for(int kh=0;kh<kKH;++kh) if(is_mma_thread){rdA(p%kStages,kh);cvtSq();doGemm(p%kStages,kh);}
+            for(int kh=0;kh<kKH;++kh) if(is_mma_thread){rdA(p%kStages,kh);cvtSq(kb0 + p * BLOCK_K + kh * 64);doGemm(p%kStages,kh);}
             if(p+kStages<NUM_STEPS){
                 __syncthreads();
                 ldA(p+kStages,p%kStages);ldB(p+kStages,p%kStages);cp_async_fence();
@@ -985,18 +1007,18 @@ tf32_hc_prenorm_gemm_device(
             __ppu_sched_bound();
             cp_async_wait<1>();__syncthreads();
             #pragma unroll
-            for(int kh=0;kh<kKH;++kh) if(is_mma_thread && (!(kKernelVariant & 8) || m_base+(tid>>5)*16<num_tokens)){ rdA(p&1,kh);cvtSq();doGemm(p&1,kh); }
+            for(int kh=0;kh<kKH;++kh) if(is_mma_thread && (!(kKernelVariant & 8) || m_base+(tid>>5)*16<num_tokens)){ rdA(p&1,kh);cvtSq(kb0 + p * BLOCK_K + kh * 64);doGemm(p&1,kh); }
             __syncthreads();
             ldA(p+2,p&1);ldB(p+2,p&1);cp_async_fence();
         }
         __ppu_sched_bound();
         cp_async_wait<1>();__syncthreads();
         #pragma unroll
-        for(int kh=0;kh<kKH;++kh) if(is_mma_thread && (!(kKernelVariant & 8) || m_base+(tid>>5)*16<num_tokens)){ rdA(NUM_MAIN&1,kh);cvtSq();doGemm(NUM_MAIN&1,kh); }
+        for(int kh=0;kh<kKH;++kh) if(is_mma_thread && (!(kKernelVariant & 8) || m_base+(tid>>5)*16<num_tokens)){ rdA(NUM_MAIN&1,kh);cvtSq(kb0 + NUM_MAIN * BLOCK_K + kh * 64);doGemm(NUM_MAIN&1,kh); }
         __ppu_sched_bound();
         cp_async_wait<0>();__syncthreads();
         #pragma unroll
-        for(int kh=0;kh<kKH;++kh) if(is_mma_thread && (!(kKernelVariant & 8) || m_base+(tid>>5)*16<num_tokens)){ rdA((NUM_MAIN+1)&1,kh);cvtSq();doGemm((NUM_MAIN+1)&1,kh); }
+        for(int kh=0;kh<kKH;++kh) if(is_mma_thread && (!(kKernelVariant & 8) || m_base+(tid>>5)*16<num_tokens)){ rdA((NUM_MAIN+1)&1,kh);cvtSq(kb0 + (NUM_MAIN + 1) * BLOCK_K + kh * 64);doGemm((NUM_MAIN+1)&1,kh); }
 
     }
 
@@ -1013,7 +1035,7 @@ tf32_hc_prenorm_gemm_device(
             else cp_async_wait<0>();
             __syncthreads();
             #pragma unroll
-            for(int kh=0;kh<kKH;++kh) if(is_mma_thread){rdA(p%kStages,kh);cvtSq();doGemm(p%kStages,kh);}
+            for(int kh=0;kh<kKH;++kh) if(is_mma_thread){rdA(p%kStages,kh);cvtSq(kb0 + p * BLOCK_K + kh * 64);doGemm(p%kStages,kh);}
             if(p+kStages<NUM_STEPS){
                 __syncthreads();
                 ldA(p+kStages,p%kStages);ldB(p+kStages,p%kStages);cp_async_fence();
@@ -1027,18 +1049,18 @@ tf32_hc_prenorm_gemm_device(
             __ppu_sched_bound();
             cp_async_wait<1>();__syncthreads();
             #pragma unroll
-            for(int kh=0;kh<kKH;++kh) if(is_mma_thread && (!(kKernelVariant & 8) || m_base+(tid>>5)*16<num_tokens)){ rdA(p&1,kh);cvtSq();doGemm(p&1,kh); }
+            for(int kh=0;kh<kKH;++kh) if(is_mma_thread && (!(kKernelVariant & 8) || m_base+(tid>>5)*16<num_tokens)){ rdA(p&1,kh);cvtSq(kb0 + p * BLOCK_K + kh * 64);doGemm(p&1,kh); }
             __syncthreads();
             ldA(p+2,p&1);ldB(p+2,p&1);cp_async_fence();
         }
         __ppu_sched_bound();
         cp_async_wait<1>();__syncthreads();
         #pragma unroll
-        for(int kh=0;kh<kKH;++kh) if(is_mma_thread && (!(kKernelVariant & 8) || m_base+(tid>>5)*16<num_tokens)){ rdA(NUM_MAIN&1,kh);cvtSq();doGemm(NUM_MAIN&1,kh); }
+        for(int kh=0;kh<kKH;++kh) if(is_mma_thread && (!(kKernelVariant & 8) || m_base+(tid>>5)*16<num_tokens)){ rdA(NUM_MAIN&1,kh);cvtSq(kb0 + NUM_MAIN * BLOCK_K + kh * 64);doGemm(NUM_MAIN&1,kh); }
         __ppu_sched_bound();
         cp_async_wait<0>();__syncthreads();
         #pragma unroll
-        for(int kh=0;kh<kKH;++kh) if(is_mma_thread && (!(kKernelVariant & 8) || m_base+(tid>>5)*16<num_tokens)){ rdA((NUM_MAIN+1)&1,kh);cvtSq();doGemm((NUM_MAIN+1)&1,kh); }
+        for(int kh=0;kh<kKH;++kh) if(is_mma_thread && (!(kKernelVariant & 8) || m_base+(tid>>5)*16<num_tokens)){ rdA((NUM_MAIN+1)&1,kh);cvtSq(kb0 + (NUM_MAIN + 1) * BLOCK_K + kh * 64);doGemm((NUM_MAIN+1)&1,kh); }
 
     }
 

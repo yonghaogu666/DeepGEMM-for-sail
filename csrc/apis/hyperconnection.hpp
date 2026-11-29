@@ -107,6 +107,35 @@ void tf32_mimo_ihc_partials_nt(const torch::Tensor& a, const torch::Tensor& b,
     if (m == 0) return;
     tf32_mimo_ihc_partials(a, b, partials, squares, m, narrow_mma, block_k, bulk_b);
 }
+void tf32_mimo_ihc_post_partials_nt(const torch::Tensor& a, const torch::Tensor& branch,
+                                   const torch::Tensor& post, const torch::Tensor& b,
+                                   const torch::Tensor& residual,
+                                   const torch::Tensor& partials, const torch::Tensor& squares) {
+    const auto& [m, k] = get_shape<2>(a);
+    const auto& [n, bk] = get_shape<2>(b);
+    TORCH_CHECK(is_ppu1v5_device(), "MiMo IHC partials require M890P");
+    TORCH_CHECK(m >= 0 && m <= 128 && n == 8 && k == 16384 && bk == k,
+                "MiMo IHC partials require M<=128, N8, K16384");
+    TORCH_CHECK(a.scalar_type() == torch::kBFloat16 && b.scalar_type() == torch::kFloat32 &&
+                partials.scalar_type() == torch::kFloat32 && squares.scalar_type() == torch::kFloat32,
+                "MiMo IHC partial dtypes must be BF16/FP32/FP32/FP32");
+    TORCH_CHECK(a.is_cuda() && a.device() == b.device() && a.device() == partials.device() && a.device() == squares.device(),
+                "MiMo IHC partial tensors must share a device");
+    TORCH_CHECK(a.is_contiguous() && b.is_contiguous() && partials.is_contiguous() && squares.is_contiguous(),
+                "MiMo IHC partial tensors must be contiguous");
+    TORCH_CHECK((partials.sizes() == std::vector<int64_t>{m, 16, 8} && squares.sizes() == std::vector<int64_t>{m, 16}),
+                "MiMo IHC partial outputs must be [M,16,8] and [M,16]");
+    TORCH_CHECK(branch.device() == a.device() && post.device() == a.device() && residual.device() == a.device(),
+                "MiMo Post tensors must share the projection device");
+    TORCH_CHECK(branch.scalar_type() == torch::kBFloat16 && residual.scalar_type() == torch::kBFloat16 && post.scalar_type() == torch::kFloat32,
+                "MiMo Post tensors require BF16 branch/residual and FP32 mixes");
+    TORCH_CHECK((branch.sizes() == std::vector<int64_t>{m,4096} && post.sizes() == std::vector<int64_t>{m,4} && residual.sizes() == a.sizes()),
+                "MiMo Post shapes require branch[M,4096], post[M,4], residual[M,16384]");
+    TORCH_CHECK(branch.is_contiguous() && post.is_contiguous() && residual.is_contiguous() && (m == 0 || residual.data_ptr() != a.data_ptr()),
+                "MiMo Post tensors must be contiguous and residual must have separate storage");
+    if (m == 0) return;
+    tf32_mimo_ihc_post_partials(a, branch, post, b, residual, partials, squares, m);
+}
 #endif
 
 static void register_apis(pybind11::module_& m) {
@@ -117,6 +146,9 @@ static void register_apis(pybind11::module_& m) {
     m.def("tf32_mimo_ihc_gemm", &tf32_mimo_ihc_gemm_nt,
           py::arg("a"), py::arg("b"), py::arg("d"), py::arg("sqr_sum"),
           py::arg("tuning") = std::nullopt);
+    m.def("tf32_mimo_ihc_post_partials", &tf32_mimo_ihc_post_partials_nt,
+          py::arg("a"), py::arg("branch"), py::arg("post"), py::arg("b"),
+          py::arg("residual"), py::arg("partials"), py::arg("squares"));
     m.def("tf32_mimo_ihc_partials", &tf32_mimo_ihc_partials_nt,
           py::arg("a"), py::arg("b"), py::arg("partials"), py::arg("squares"),
           py::arg("narrow_mma") = false, py::arg("block_k") = 128, py::arg("bulk_b") = false);
