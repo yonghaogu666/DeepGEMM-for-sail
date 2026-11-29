@@ -892,19 +892,21 @@ tf32_hc_prenorm_gemm_device(
     auto doGemm=[&](int buf,int kh){
         float* Bb=sB+buf*lB_BUF;
         float Bl[8];
+        // MiMo publishes only N8. The second N16 MMA tile has no consumers.
+        constexpr int kBGroups = (kKernelVariant & (1u << 24)) && SHAPE_N <= 16 ? 1 : 2;
         for(int ki=0;ki<8;++ki){
             const int gki=kh*8+ki;
             #pragma unroll
-            for(int g=0;g<2;++g) tsm_ld_swzl_b32(Bl+g*4,Bb,g*16,(gki%4)*8,gki/4,0);
+            for(int g=0;g<kBGroups;++g) tsm_ld_swzl_b32(Bl+g*4,Bb,g*16,(gki%4)*8,gki/4,0);
             // Feed round-to-nearest-even TF32 bits directly to MMA.
             uint32_t b_tf32[8];
             #pragma unroll
-            for(int i=0;i<8;++i)
+            for(int i=0;i<kBGroups*4;++i)
                 if constexpr ((kKernelVariant & (1u << 24)) != 0)
                     b_tf32[i] = static_cast<uint32_t>(__awmma_cnvt_tf32_f32_rna(Bl[i]));
                 else
                     b_tf32[i] = cutlass::NumericConverter<cutlass::tfloat32_t, float>::convert(Bl[i]).raw();
-            for(int j=0;j<2;++j)
+            for(int j=0;j<kBGroups;++j)
                 mma_tf32(of+j*8, reinterpret_cast<const uint32_t*>(x_f+ki*4), b_tf32+j*4);
         }
     };

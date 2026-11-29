@@ -55,7 +55,8 @@ void tf32_hc_prenorm_gemm_nt(const torch::Tensor& a, const torch::Tensor& b, con
 // Match the original PPU MiMo identity-IHC arithmetic, independently of the
 // generic HC primitive's tuning and round-to-even TF32 contract.
 void tf32_mimo_ihc_gemm_nt(const torch::Tensor& a, const torch::Tensor& b,
-                          const torch::Tensor& d, const torch::Tensor& sqr_sum) {
+                          const torch::Tensor& d, const torch::Tensor& sqr_sum,
+                          std::optional<std::tuple<int, int>> tuning = std::nullopt) {
     const auto& [m, k] = get_shape<2>(a);
     const auto& [n, bk] = get_shape<2>(b);
     TORCH_CHECK(is_ppu1v5_device(), "MiMo IHC path requires M890P");
@@ -70,8 +71,17 @@ void tf32_mimo_ihc_gemm_nt(const torch::Tensor& a, const torch::Tensor& b,
                 "MiMo IHC tensors must be contiguous");
     TORCH_CHECK((d.sizes() == std::vector<int64_t>{m, n} && sqr_sum.sizes() == std::vector<int64_t>{m}),
                 "MiMo IHC output shapes must be [M,8] and [M]");
+    std::optional<deep_gemm_tf32_common::PrenormConfig> config;
+    if (tuning.has_value()) {
+        const auto [bm, bk] = *tuning;
+        TORCH_CHECK((bm == 16 || bm == 32 || bm == 64) && (bk == 64 || bk == 128),
+                    "MiMo IHC tuning requires BM16/32/64 and BK64/128");
+        constexpr uint32_t variant = (1u << 24) | 3u;
+        config = deep_gemm_tf32_common::PrenormConfig{bm, 8, bk, 16, bm * 2, 2,
+            deep_gemm_tf32_common::get_smem_config(bm, 8, bk, 2, variant), variant};
+    }
     if (m == 0) return;
-    tf32_hc_prenorm_gemm(a, b, d, sqr_sum, m, n, k, true);
+    tf32_hc_prenorm_gemm(a, b, d, sqr_sum, m, n, k, true, config);
 }
 #endif
 
@@ -81,7 +91,8 @@ static void register_apis(pybind11::module_& m) {
     m.def("tf32_hc_prenorm_gemm", &tf32_hc_prenorm_gemm_nt, py::arg("a"), py::arg("b"), py::arg("d"),
           py::arg("sqr_sum"), py::arg("num_splits") = std::nullopt, py::arg("configs") = std::nullopt);
     m.def("tf32_mimo_ihc_gemm", &tf32_mimo_ihc_gemm_nt,
-          py::arg("a"), py::arg("b"), py::arg("d"), py::arg("sqr_sum"));
+          py::arg("a"), py::arg("b"), py::arg("d"), py::arg("sqr_sum"),
+          py::arg("tuning") = std::nullopt);
 #endif
 }
 
