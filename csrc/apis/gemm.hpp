@@ -94,7 +94,8 @@ void bf16_gemm_nt(const torch::Tensor& a,
                   const torch::Tensor& d,
                   const std::optional<torch::Tensor>& c,
                   const std::string& compiled_dims,
-                  std::optional<ConfigTuple> configs = std::nullopt) {
+                  std::optional<ConfigTuple> configs = std::nullopt,
+                  bool round_to_bf16 = false) {
     TORCH_CHECK(a.dim() == 2 && b.dim() == 2 && d.dim() == 2, "BF16 dense GEMM requires rank-2 tensors");
     // Host tile/grid calculations add up to 511 before division in int32.
     for (auto size : {a.size(0), a.size(1), b.size(0), b.size(1), d.size(0), d.size(1)})
@@ -136,6 +137,15 @@ void bf16_gemm_nt(const torch::Tensor& a,
         return;
     }
     const auto arch_major = device_runtime->get_arch_major();
+    if (round_to_bf16) {
+        TORCH_CHECK(arch_major == 8 && is_ppu1v5_device() &&
+                    (m == 32 || m == 128) && n == 200704 && k == 4096 &&
+                    d.scalar_type() == torch::kFloat && !c.has_value() && !configs.has_value() &&
+                    reinterpret_cast<uintptr_t>(d.data_ptr()) % 8 == 0,
+                    "round_to_bf16 requires the validated M890P MiMo BF16 head with aligned FP32 output");
+        deep_gemm::bf16_gemm_impl<float>(a, b, d, m, n, k, configs, true);
+        return;
+    }
     if (arch_major == 8) {
         bf16_gemm(a, b, d, m, n, k, configs, c);
     } else {
@@ -1986,7 +1996,8 @@ static void register_apis(pybind11::module_& m) {
     m.def("gemm_fp32_fp32_fp32_nt", &gemm_fp32_fp32_fp32_nt,
           py::arg("a"), py::arg("b"), py::arg("d"));
     m.def("bf16_gemm_nt", &bf16_gemm_nt, py::arg("a"), py::arg("b"), py::arg("d"),
-          py::arg("c") = std::nullopt, py::arg("compiled_dims") = "nk", py::arg("configs") = std::nullopt);
+          py::arg("c") = std::nullopt, py::arg("compiled_dims") = "nk", py::arg("configs") = std::nullopt,
+          py::arg("round_to_bf16") = false);
     m.def("bf16_gemm_nn", &bf16_gemm_nn, py::arg("a"), py::arg("b"), py::arg("d"),
           py::arg("c") = std::nullopt, py::arg("compiled_dims") = "nk", py::arg("configs") = std::nullopt);
     m.def("bf16_gemm_tn", &bf16_gemm_tn, py::arg("a"), py::arg("b"), py::arg("d"),

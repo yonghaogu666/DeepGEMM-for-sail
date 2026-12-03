@@ -43,7 +43,13 @@ struct EpilogueElementTraits<float> {
   static constexpr int kVecWidth = 2;
 
   static __device__ __forceinline__ PackedType cvt_pack(float hi, float lo) {
+#if defined(DG_MIMO_BF16_ROUND_FP32) && DG_MIMO_BF16_ROUND_FP32
+    // Match BF16 output followed by Torch's bit-preserving FP32 conversion.
+    const uint32_t bits = EpilogueElementTraits<cutlass::bfloat16_t>::cvt_pack(hi, lo);
+    return make_float2(__uint_as_float(bits << 16), __uint_as_float(bits & 0xffff0000u));
+#else
     return make_float2(lo, hi);
+#endif
   }
 };
 
