@@ -264,14 +264,27 @@ struct PPU0015_MegaMoEScheduler : MegaMoEGemm1Scheduler {
                                         uint32_t* ticket_storage = nullptr) {
         uint32_t next_block_idx;
         if constexpr (kIsFusedDispatch && kNumCopyBlocks > 0) {
-            // Finish the previous tile before reusing GEMM shared storage for a ticket.
-            __syncthreads();
-            const MegaMoEWorkQueue queue{
-                reinterpret_cast<uint32_t*>(params.copy_grouped_layout + 1), ticket_storage};
-            queue.claim(threadIdx.x);
-            __syncthreads();
-            next_block_idx = *reinterpret_cast<volatile uint32_t*>(ticket_storage);
-            __syncthreads();
+            // Only EP32 reserves complete waves for the initial compute CTAs.
+            // With zero reserved waves every CTA claims work from the queue.
+            constexpr bool direct_waves = kNumRanks == 32;
+            const uint32_t workers = gridDim.x - kNumCopyBlocks;
+            const uint32_t waves = direct_waves ? num_blocks / gridDim.x : 0;
+            if (blockIdx.x >= kNumCopyBlocks && uint32_t(current_iter) < waves) {
+                __syncthreads();
+                next_block_idx = current_iter++ * workers + blockIdx.x - kNumCopyBlocks;
+            } else {
+                __syncthreads();
+                const MegaMoEWorkQueue queue{
+                    reinterpret_cast<uint32_t*>(params.copy_grouped_layout + 1), ticket_storage};
+                queue.claim(threadIdx.x);
+                __syncthreads();
+                next_block_idx = *reinterpret_cast<volatile uint32_t*>(ticket_storage);
+                next_block_idx += waves * workers;
+                __syncthreads();
+            }
+            if constexpr (direct_waves) {
+                if (next_block_idx >= num_blocks) return false;
+            }
         } else {
             next_block_idx = current_iter++ * gridDim.x + blockIdx.x;
         }
