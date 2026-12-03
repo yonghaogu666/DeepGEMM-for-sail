@@ -14,37 +14,21 @@ five stages expects 124288 bytes of shared storage. If its size assertion
 fails, check which Actlize headers the JIT actually resolves, including
 symlinks into any preinstalled wheel. Keep the size assertion enabled.
 
-Set the schedule before the first MegaMoE call in each worker, warm up the
-selected shapes and then capture CUDA Graphs. Restart workers to change the
-schedule. No custom compiler wrapper or extra FP4 compiler flags are needed.
+Warm up the selected shapes before graph capture. No custom compiler wrapper
+or extra FP4 compiler flags are needed.
 
 ## Group-128 W4A8 MegaMoE
 
-For the EP8 target Verify4 workload, set
+DeepGEMM selects both tiles before allocating shared memory. The MiMo
+schedule applies to EP8 and EP16 with 384 experts, top-8 SiTU routing,
+hidden size 2048, intermediate size 5120, capacity 128 and 32 or 128 input
+tokens per rank. Predecoded weights retain the generic policy.
 
-```bash
-export DG_MIMO_W4A8_TUNING=warp32-decode2-m16-rolling-large
-```
-
-Leaving the variable unset keeps the regular GEMM1 policy. The profile
-targets 384 experts, hidden size 2048, intermediate size 5120, capacity 128
-and up to 128 input tokens per rank. The policy refines built-in GEMM1 tiles. Predecoded
-weights keep their existing schedules.
-
-* Warp M16 uses N32 and issues the two independent FP4 fragment operations
-  before conversion. The device specialization is part of the JIT source.
-* Larger warp M uses rolling K32 fragments. Tile selection precedes shared
-  memory and occupancy calculations.
-* Appending `-ep16` enables the same policy for EP16 too. The optional
-  `-ep16-fused` suffix also requests the activation and group quantization
-  epilogue at 128 tokens on EP16. Validate EP16 separately on your topology.
-
-GEMM2 is selected independently. Pass `gemm2_tile=(16, 256, 128, 16, 32, 2)`
-to `deep_gemm.fp8_fp4_mega_moe` for the EP8 case with 32 input tokens per
-rank (8 requests × 4 verification positions). The tuple gives block M/N/K,
-warp M/N and stage count. Omit the argument at 128 tokens (32 requests).
-The override applies to one call and leaves the cached dispatch layout intact.
-The original extension entry point remains available.
+* GEMM1 uses N32 and paired FP4 decoding for full-K M16 warps.
+  Larger warp M uses rolling K32 fragments.
+* Only EP8 at 32 tokens overrides GEMM2 with a 16×256×128 block,
+  16×32 warp and two stages. Call the standard `fp8_fp4_mega_moe` API
+  without a tile override.
 
 ## IHC and language head
 

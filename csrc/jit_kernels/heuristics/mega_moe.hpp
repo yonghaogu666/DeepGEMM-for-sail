@@ -744,13 +744,6 @@ struct MegaMoEPrecisionConfigs {
 inline const MegaMoEPrecisionConfigs& get_mega_moe_precision_configs(
     Precision precision, int ranks, int experts, int topk, int hidden, int intermediate,
     int capacity, int tokens, int masters, const std::string& activation, int device) {
-    // Select once before graph capture. Keep ordinary shapes and other precisions unchanged.
-    static const auto mimo = get_env<std::string>("DG_MIMO_W4A8_TUNING");
-    const bool ep16 = mimo == "warp32-decode2-m16-rolling-large-ep16" ||
-                      mimo == "warp32-decode2-m16-rolling-large-ep16-fused";
-    const bool mimo_decode = precision == Precision::W4A8Group128 && experts == 384 &&
-        hidden == 2048 && intermediate == 5120 && capacity == 128 && tokens <= 128 &&
-        ((ranks == 8 && (mimo == "warp32-decode2-m16-rolling-large" || ep16)) || (ranks == 16 && ep16));
     using Key = std::tuple<Precision, int, int, int, int, int, int, int, int, std::string, int, int>;
     static thread_local std::map<Key, MegaMoEPrecisionConfigs> cache;
     const Key key{precision, ranks, experts, topk, hidden, intermediate,
@@ -793,10 +786,12 @@ inline const MegaMoEPrecisionConfigs& get_mega_moe_precision_configs(
                                    g1_tile, group_scales, predecoded);
         // Choose the tile before computing shared memory, thread count and residency.
         // The built-in MiMo table supplies a base tile even for decode.
-        const bool tune_g1 = mimo_decode && !predecoded;
-        if (tune_g1 && g1.tile.warp_m == 16)
+        const bool mimo_decode = group_scales && !predecoded && (ranks == 8 || ranks == 16) &&
+            experts == 384 && topk == 8 && hidden == 2048 && intermediate == 5120 &&
+            capacity == 128 && (tokens == 32 || tokens == 128) && activation == "situ";
+        if (mimo_decode && g1.tile.warp_m == 16)
             g1.tile.warp_n = 32;
-        else if (tune_g1 && g1.tile.warp_m > 16)
+        else if (mimo_decode && g1.tile.warp_m > 16)
             g1.fragment = w4fa8::FragmentPolicy::RollingK32;
         auto c = make_gemm1_config(ranks, experts, topk, capacity, hidden,
                                    sizeof(float) * (group_scales ? hidden / 128 : 1));
@@ -808,9 +803,7 @@ inline const MegaMoEPrecisionConfigs& get_mega_moe_precision_configs(
         // retired mainloop storage, avoiding a separate pool traversal/launch.
         c.fused_group_quantization = group_scales && (tuning.gemm1.fused_group_quantization ||
             (!predecoded && expected <= 16 && g1.tile.block_m <= 32));
-        c.paired_fp4_decode = tune_g1 && g1.tile.warp_m == 16 && g1.fragment == w4fa8::FragmentPolicy::FullK;
-        if (tune_g1 && ranks == 16 && tokens == 128 && mimo == "warp32-decode2-m16-rolling-large-ep16-fused")
-            c.fused_group_quantization = true;
+        c.paired_fp4_decode = mimo_decode && g1.tile.warp_m == 16 && g1.fragment == w4fa8::FragmentPolicy::FullK;
         c.dispatch.block_m = g1.tile.block_m;
         c.tile.block_m = g1.tile.block_m; c.tile.block_n = g1.tile.block_n; c.tile.block_k = g1.tile.block_k;
         c.tile.warp_m = g1.tile.warp_m; c.tile.warp_n = g1.tile.warp_n; c.warp_k = g1.tile.warp_k;
@@ -833,7 +826,10 @@ inline const MegaMoEPrecisionConfigs& get_mega_moe_precision_configs(
                     "W4A8 pull CTAs must be a positive multiple of 3 below the cooperative grid size");
         result.l1 = c;
         auto g2_tile = tuning.gemm2.tile;
-        if (group_scales && !predecoded && !g2_tile && expected > 8 && expected <= 16 && intermediate >= 2048)
+        // Only EP8 Verify4 with eight requests benefits from overriding the table.
+        const bool small_mimo = mimo_decode && ranks == 8 && tokens == 32;
+        if (small_mimo || (group_scales && !predecoded && !g2_tile &&
+                           expected > 8 && expected <= 16 && intermediate >= 2048))
             g2_tile = Tile{16, 256, 128, 16, 32, 2};
         const auto g2 = w4a8_gemm_config(expected, hidden, intermediate, groups,
                                         g2_tile, group_scales, predecoded);
