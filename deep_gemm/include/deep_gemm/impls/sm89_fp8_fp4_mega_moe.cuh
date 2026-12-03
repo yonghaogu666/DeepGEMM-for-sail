@@ -26,12 +26,13 @@ struct SingleTile {
 
 template <int BlockM, int BlockN, int K, int WarpM, int WarpN, int Stages, GatedActivation Activation,
           w4fa8::FragmentPolicy Fragment, w4fa8::ALoadPolicy ALoad, bool GroupActivationScales, bool CacheGroupScales,
-          bool PredecodedWeights, bool FusedGroupQuant, bool PrefetchWeights, bool UnrollKStages>
+          bool PredecodedWeights, bool FusedGroupQuant, bool PrefetchWeights, bool UnrollKStages, bool PairedDecode = false>
 struct Gemm1 {
     static constexpr int WeightRowBytes = PredecodedWeights ? K : K / 2;
     using Kernel = cutlass::gemm::kernel::W4A8GEMM_MMA<
         BlockN, K, BlockM, BlockN, 128, WarpM, WarpN, 128,
-        1, Stages, GemmType::MGroupedNoPad, 1, false, Fragment, ALoad, GroupActivationScales, CacheGroupScales, PredecodedWeights>;
+        1, Stages, GemmType::MGroupedNoPad, 1, false, Fragment, ALoad, GroupActivationScales, CacheGroupScales,
+        PredecodedWeights, false, PairedDecode>;
     static constexpr int OutputStride = BlockN / 2 + 8;
     static constexpr int QueueTicketOffset = FusedGroupQuant ? BlockM * OutputStride * sizeof(__ppu_bfloat16) : BlockM * sizeof(float);
     static_assert(!FusedGroupQuant || (GroupActivationScales && BlockN % 256 == 0));
@@ -246,7 +247,7 @@ template <int BLOCK_M_, int GEMM1_BLOCK_N_, int TOKEN_BYTES_, int GEMM1_WARP_M_,
           uint64_t LAYOUT_OFF_ISF_, uint64_t LAYOUT_OFF_PT_, uint64_t LAYOUT_OFF_PSF_,
           uint64_t LAYOUT_OFF_GEMM2_META_, int NMTPR_, uint64_t RoutingBytes_, bool GroupActivationScales = false,
           bool CacheGroupScales = false, bool PredecodedWeights = false, bool FusedGroupQuant = false,
-          bool PrefetchWeights_ = false, bool UnrollKStages = false>
+          bool PrefetchWeights_ = false, bool UnrollKStages = false, bool PairedDecode = false>
 struct MegaMoEFp8Fp4Gemm1Kernel {
     static constexpr uint64_t routing_bytes = RoutingBytes_;
     static constexpr int BLOCK_M = BLOCK_M_, GEMM1_BLOCK_N = GEMM1_BLOCK_N_, TOKEN_BYTES = TOKEN_BYTES_;
@@ -269,7 +270,7 @@ struct MegaMoEFp8Fp4Gemm1Kernel {
     using Backend =
         mega_moe::w4a8::Gemm1<BLOCK_M, GEMM1_BLOCK_N, TOKEN_BYTES, GEMM1_WARP_M, GEMM1_WARP_N,
                               GEMM1_STAGES, ACTIVATION, FRAGMENT_POLICY, A_LOAD_POLICY, GroupActivationScales,
-                              CacheGroupScales, PredecodedWeights, FusedGroupQuant, PrefetchWeights, UnrollKStages>;
+                              CacheGroupScales, PredecodedWeights, FusedGroupQuant, PrefetchWeights, UnrollKStages, PairedDecode>;
     static constexpr uint32_t compute_bytes = sizeof(typename Backend::Kernel::SharedStorage);
     static constexpr uint32_t dispatch_bytes =
         ((NUM_EXPERTS * 4 + 15) & ~15u) + NUM_THREADS / 32 * TOKEN_BYTES;

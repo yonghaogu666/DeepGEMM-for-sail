@@ -33,7 +33,7 @@ template <int ShapeN, int ShapeK, int BlockM, int BlockN, int BlockK, int WarpM,
           deep_gemm::w4fa8::FragmentPolicy Fragment = deep_gemm::w4fa8::FragmentPolicy::FullK,
           deep_gemm::w4fa8::ALoadPolicy ALoad = deep_gemm::w4fa8::ALoadPolicy::Bulk,
           bool GroupActivationScales = false, bool CacheGroupScales = false, bool PredecodedWeights = false,
-          bool ColumnMajorActivationScales = false>
+          bool ColumnMajorActivationScales = false, bool PairedDecode = false>
 class W4A8GEMM_MMA {
 public:
   static constexpr bool WideM = deep_gemm::w4fa8::uses_ring_a(WarpM);
@@ -903,7 +903,25 @@ public:
                   if constexpr (WarpM <= 64)
                     s2r_copy_A(ResidentA ? k_tile_idx : stage_idx, k_block);
 
-                  if constexpr (!PredecodedWeights) {
+                  if constexpr (PairedDecode) {
+                    static_assert(!Compact && !PredecodedWeights && GroupActivationScales &&
+                                  kGemmType == GemmType::MGroupedNoPad && N_EXPAND == 1 &&
+                                  WarpM == 16 && WarpN == 32);
+                    // Issue both independent N fragments before their dependent
+                    // conversions. The subsequent K accumulation order is unchanged.
+                    CUTE_UNROLL
+                    for (int half = 0; half < 2; ++half) {
+                      CUTE_UNROLL
+                      for (int n = 0; n < 2; ++n) {
+                        auto decoded = decode_fragment(n, half);
+                        clear(decoded);
+                        fp4_mma_dequant(n, 2 * k_block + half);
+                      }
+                      CUTE_UNROLL
+                      for (int n = 0; n < 2; ++n)
+                        quant_fp32C_to_e5m2B(n, k_block, half);
+                    }
+                  } else if constexpr (!PredecodedWeights) {
 #pragma unroll
                     for (int n_block = 0; n_block < WarpN / 16; n_block++) {
                       CUTE_UNROLL
