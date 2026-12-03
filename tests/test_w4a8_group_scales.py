@@ -373,3 +373,28 @@ def test_group128_rejects_removed_k_split():
     config = (deep_gemm.get_num_sms(), 32, 64, 128, 32, 64, 64, 2, 1)
     with pytest.raises(RuntimeError):
         deep_gemm.m_grouped_gemm_fp8_fp4_bf16_nt_masked(lhs, rhs[:2], out, rows, 1, config)
+
+
+def test_group128_masked_padded_columns_graph():
+    """DeepEP scales have contiguous rows and padding between K groups."""
+    torch.manual_seed(20261203)
+    (values, scales), rhs, ref = operands((4, 65, 2048), 768)
+    rows = torch.tensor([0, 1, 17, 65], dtype=torch.int32, device="cuda")
+    padded = scales.new_full((4, 16, 80), float("nan")).transpose(1, 2)[:, :65]
+    padded.copy_(scales)
+    expected = torch.full_like(ref, -123.)
+    actual = torch.full_like(ref, -123.)
+
+    def run(s, out):
+        deep_gemm.m_grouped_gemm_fp8_fp4_bf16_nt_masked(
+            (values, s), rhs[:2], out, rows, 21, inv_scale=rhs[2]
+        )
+
+    run(scales, expected)
+    graph = capture_warmed(lambda: run(padded, actual))
+    scales.mul_(0.75)
+    padded.copy_(scales)
+    actual.fill_(-123.)
+    run(scales, expected)
+    graph.replay()
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
