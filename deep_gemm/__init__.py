@@ -12,6 +12,7 @@ if not os.path.isfile(os.path.join(PPU_HOME, 'bin', 'hgcc')):
 
 from . import deep_gemm_tuner
 from . import _C
+from .ihc import pack_ihc_tf32_weights
 
 # Configs
 from ._C import (
@@ -111,6 +112,10 @@ from ._C import (
     tf32_mimo_ihc_gemm,
     tf32_mimo_ihc_partials,
     mega_mhc,
+    mega_ihc,
+    ihc_post_oe,
+    ihc_gate_mix,
+    ihc_gate_mix_norm,
     bf16_mega_gate,
     # Einsum kernels
     fp8_einsum,
