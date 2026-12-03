@@ -1,6 +1,19 @@
 # MiMo V3 decode on M890P
 
-Rebuild the DeepGEMM extension and deploy the matching JIT headers together.
+Initialize the pinned submodules before building.
+
+```bash
+git submodule update --init --recursive
+git submodule status
+```
+
+Use Actlize `d00fa98b` and fmt `a79df450`. Rebuild the DeepGEMM extension
+and deploy the matching JIT headers together. Use a fresh JIT cache when
+changing header versions. On M890P the FP8 tile with M64, N128, K128 and
+five stages expects 124288 bytes of shared storage. If its size assertion
+fails, check which Actlize headers the JIT actually resolves, including
+symlinks into any preinstalled wheel. Keep the size assertion enabled.
+
 Set the schedule before the first MegaMoE call in each worker, warm up the
 selected shapes and then capture CUDA Graphs. Restart workers to change the
 schedule. No custom compiler wrapper or extra FP4 compiler flags are needed.
