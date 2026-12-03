@@ -792,7 +792,8 @@ inline const MegaMoEPrecisionConfigs& get_mega_moe_precision_configs(
         auto g1 = w4a8_gemm_config(expected, 2 * intermediate, hidden, groups,
                                    g1_tile, group_scales, predecoded);
         // Choose the tile before computing shared memory, thread count and residency.
-        const bool tune_g1 = mimo_decode && !predecoded && !tuning.gemm1.tile;
+        // The built-in MiMo table supplies a base tile even for decode.
+        const bool tune_g1 = mimo_decode && !predecoded;
         if (tune_g1 && g1.tile.warp_m == 16)
             g1.tile.warp_n = 32;
         else if (tune_g1 && g1.tile.warp_m > 16)

@@ -15,7 +15,7 @@ export DG_MIMO_W4A8_TUNING=warp32-decode2-m16-rolling-large
 
 Leaving the variable unset keeps the regular GEMM1 policy. The profile
 targets 384 experts, hidden size 2048, intermediate size 5120, capacity 128
-and up to 128 input tokens per rank. Explicit GEMM1 tiles and predecoded
+and up to 128 input tokens per rank. The policy refines built-in GEMM1 tiles. Predecoded
 weights keep their existing schedules.
 
 * Warp M16 uses N32 and issues the two independent FP4 fragment operations
