@@ -151,9 +151,14 @@ static int64_t round_up_pow2(const int64_t& x) {
 }
 
 static void tf32_hc_prenorm_gemm(const torch::Tensor& lhs, const torch::Tensor& rhs, const torch::Tensor& out,
-                                 const torch::Tensor& sqr_sum, const int& m, const int& n, const int& k) {
+                                 const torch::Tensor& sqr_sum, const int& m, const int& n, const int& k,
+                                 const bool mimo_legacy = false,
+                                 std::optional<deep_gemm_tf32_common::PrenormConfig> mimo_config = std::nullopt) {
+    const auto selected = mimo_config.has_value() ? *mimo_config : mimo_legacy
+        ? deep_gemm_tf32_common::PrenormConfig{64, 8, 64, 16, 128, 2, 32768, 1u << 24}
+        : deep_gemm_tf32_common::get_best_configs(m, n, k);
     const auto& [block_m, block_n, block_k, num_splits_i, num_threads_i, num_stages, smem_size, kernel_variant] =
-        deep_gemm_tf32_common::get_best_configs(m, n, k);
+        selected;
     const uint32_t num_splits = static_cast<uint32_t>(num_splits_i);
 
     constexpr bool fast_bf16_to_tf32 = true;
@@ -246,6 +251,27 @@ static void tf32_hc_prenorm_gemm(const torch::Tensor& lhs, const torch::Tensor& 
                grid.x, grid.y, block.x, num_splits, num_stages);
         printf("ThreadblockShape[%d, %d, %d], SMSIZE:%d\n", block_m, block_n, block_k, int(smem_size));
     }
+}
+
+// Explicit partial buffers avoid a graph-captured counter initialization and
+// allow the caller to combine the original serial reduction with its epilogue.
+static void tf32_mimo_ihc_partials(const torch::Tensor& lhs, const torch::Tensor& rhs,
+                                 const torch::Tensor& partials, const torch::Tensor& squares,
+                                 const int m) {
+    constexpr int bm = 16, bn = 8, bk = 128, splits = 16, threads = 32, stages = 2;
+    constexpr uint32_t variant = (1u << 24) | (1u << 25) | 3u;
+    const int smem = deep_gemm_tf32_common::get_smem_config(bm, bn, bk, stages, variant);
+    const std::string name = "tf32_mimo_ihc_partials";
+    const auto args = Tf32HcPrenormGemmRuntime::Args{
+        .launch_info = {8, 16384, bm, bn, bk, splits, threads, stages, true, variant, name},
+        .launch_args = {dim3(ceil_div(m, bm), splits, 1), dim3(threads), smem},
+        .kernel_args = {rhs.data_ptr<float>(), nullptr, nullptr, lhs.data_ptr(),
+                       partials.data_ptr<float>(), squares.data_ptr<float>(), nullptr,
+                       static_cast<uint32_t>(m)},
+    };
+    const auto code = Tf32HcPrenormGemmRuntime::generate(args);
+    const auto runtime = compiler->build(name, code);
+    Tf32HcPrenormGemmRuntime::launch(runtime, args);
 }
 
 } // namespace deep_gemm

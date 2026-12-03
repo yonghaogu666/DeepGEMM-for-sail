@@ -51,6 +51,58 @@ void tf32_hc_prenorm_gemm_nt(const torch::Tensor& a, const torch::Tensor& b, con
         DG_HOST_UNREACHABLE("Unsupported architecture");
     }
 }
+
+// Match the original PPU MiMo identity-IHC arithmetic, independently of the
+// generic HC primitive's tuning and round-to-even TF32 contract.
+void tf32_mimo_ihc_gemm_nt(const torch::Tensor& a, const torch::Tensor& b,
+                          const torch::Tensor& d, const torch::Tensor& sqr_sum,
+                          std::optional<std::tuple<int, int>> tuning = std::nullopt) {
+    const auto& [m, k] = get_shape<2>(a);
+    const auto& [n, bk] = get_shape<2>(b);
+    TORCH_CHECK(is_ppu1v5_device(), "MiMo IHC path requires M890P");
+    TORCH_CHECK(m >= 0 && m <= 128 && n == 8 && k == 16384 && bk == k,
+                "MiMo IHC path requires M<=128, N8, K16384");
+    TORCH_CHECK(a.scalar_type() == torch::kBFloat16 && b.scalar_type() == torch::kFloat32 &&
+                d.scalar_type() == torch::kFloat32 && sqr_sum.scalar_type() == torch::kFloat32,
+                "MiMo IHC dtypes must be BF16/FP32/FP32/FP32");
+    TORCH_CHECK(a.is_cuda() && a.device() == b.device() && a.device() == d.device() && a.device() == sqr_sum.device(),
+                "MiMo IHC tensors must share a device");
+    TORCH_CHECK(a.is_contiguous() && b.is_contiguous() && d.is_contiguous() && sqr_sum.is_contiguous(),
+                "MiMo IHC tensors must be contiguous");
+    TORCH_CHECK((d.sizes() == std::vector<int64_t>{m, n} && sqr_sum.sizes() == std::vector<int64_t>{m}),
+                "MiMo IHC output shapes must be [M,8] and [M]");
+    std::optional<deep_gemm_tf32_common::PrenormConfig> config;
+    if (tuning.has_value()) {
+        const auto [bm, bk] = *tuning;
+        TORCH_CHECK((bm == 16 || bm == 32 || bm == 64) && (bk == 64 || bk == 128),
+                    "MiMo IHC tuning requires BM16/32/64 and BK64/128");
+        constexpr uint32_t variant = (1u << 24) | 3u;
+        config = deep_gemm_tf32_common::PrenormConfig{bm, 8, bk, 16, bm * 2, 2,
+            deep_gemm_tf32_common::get_smem_config(bm, 8, bk, 2, variant), variant};
+    }
+    if (m == 0) return;
+    tf32_hc_prenorm_gemm(a, b, d, sqr_sum, m, n, k, true, config);
+}
+
+void tf32_mimo_ihc_partials_nt(const torch::Tensor& a, const torch::Tensor& b,
+                              const torch::Tensor& partials, const torch::Tensor& squares) {
+    const auto& [m, k] = get_shape<2>(a);
+    const auto& [n, bk] = get_shape<2>(b);
+    TORCH_CHECK(is_ppu1v5_device(), "MiMo IHC partials require M890P");
+    TORCH_CHECK(m >= 0 && m <= 128 && n == 8 && k == 16384 && bk == k,
+                "MiMo IHC partials require M<=128, N8, K16384");
+    TORCH_CHECK(a.scalar_type() == torch::kBFloat16 && b.scalar_type() == torch::kFloat32 &&
+                partials.scalar_type() == torch::kFloat32 && squares.scalar_type() == torch::kFloat32,
+                "MiMo IHC partial dtypes must be BF16/FP32/FP32/FP32");
+    TORCH_CHECK(a.is_cuda() && a.device() == b.device() && a.device() == partials.device() && a.device() == squares.device(),
+                "MiMo IHC partial tensors must share a device");
+    TORCH_CHECK(a.is_contiguous() && b.is_contiguous() && partials.is_contiguous() && squares.is_contiguous(),
+                "MiMo IHC partial tensors must be contiguous");
+    TORCH_CHECK((partials.sizes() == std::vector<int64_t>{m, 16, 8} && squares.sizes() == std::vector<int64_t>{m, 16}),
+                "MiMo IHC partial outputs must be [M,16,8] and [M,16]");
+    if (m == 0) return;
+    tf32_mimo_ihc_partials(a, b, partials, squares, m);
+}
 #endif
 
 static void register_apis(pybind11::module_& m) {
@@ -58,6 +110,11 @@ static void register_apis(pybind11::module_& m) {
     // TF32 GEMMs
     m.def("tf32_hc_prenorm_gemm", &tf32_hc_prenorm_gemm_nt, py::arg("a"), py::arg("b"), py::arg("d"),
           py::arg("sqr_sum"), py::arg("num_splits") = std::nullopt, py::arg("configs") = std::nullopt);
+    m.def("tf32_mimo_ihc_gemm", &tf32_mimo_ihc_gemm_nt,
+          py::arg("a"), py::arg("b"), py::arg("d"), py::arg("sqr_sum"),
+          py::arg("tuning") = std::nullopt);
+    m.def("tf32_mimo_ihc_partials", &tf32_mimo_ihc_partials_nt,
+          py::arg("a"), py::arg("b"), py::arg("partials"), py::arg("squares"));
 #endif
 }
 

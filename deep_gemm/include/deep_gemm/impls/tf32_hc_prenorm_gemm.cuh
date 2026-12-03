@@ -6,6 +6,7 @@
 #include <hggc_runtime.h>
 #include <hggc/std/cstdint>
 #include <hggc_bf16.h>
+#include <hggc_mma.h>
 
 #include <cutlass/cutlass.h>
 #include <cutlass/arch/arch.h>
@@ -90,7 +91,7 @@ CUTLASS_DEVICE void st_relaxed_gpu(float* ptr, float val) {
 
 // kSplitMinor: ws[row][split][col]; otherwise ws[split][row][col].
 template <uint32_t SHAPE_N, uint32_t BLOCK_M, uint32_t kNumSplits, uint32_t kNumThreads,
-          bool kSplitMinor = false, bool kRotateSquareWork = false>
+          bool kSplitMinor = false, bool kRotateSquareWork = false, bool kSerialSplits = false>
 CUTLASS_DEVICE void reduce_splits_body(float* __restrict__ out,
                                        float* __restrict__ sqrsum,
                                        const float* __restrict__ ws,
@@ -117,7 +118,14 @@ CUTLASS_DEVICE void reduce_splits_body(float* __restrict__ out,
         float4 acc1 = acc0;
         float4 acc2 = acc0;
         float4 acc3 = acc0;
-        if constexpr (kNumSplits % 4 == 0) {
+        if constexpr (kSerialSplits) {
+            #pragma unroll
+            for (uint32_t s = 0; s < kNumSplits; ++s) {
+                const float4 v = *reinterpret_cast<const float4*>(
+                    base + (kSplitMinor ? int64_t(s) * kSplitStride : int64_t(s) * num_tokens * kSplitStride));
+                acc0.x += v.x; acc0.y += v.y; acc0.z += v.z; acc0.w += v.w;
+            }
+        } else if constexpr (kNumSplits % 4 == 0) {
             #pragma unroll 4
             for (uint32_t s = 0; s < kNumSplits; s += 4) {
                 const float4 v0 = *reinterpret_cast<const float4*>(
@@ -152,10 +160,14 @@ CUTLASS_DEVICE void reduce_splits_body(float* __restrict__ out,
             }
         }
         float4 res;
-        res.x = (acc0.x + acc1.x) + (acc2.x + acc3.x);
-        res.y = (acc0.y + acc1.y) + (acc2.y + acc3.y);
-        res.z = (acc0.z + acc1.z) + (acc2.z + acc3.z);
-        res.w = (acc0.w + acc1.w) + (acc2.w + acc3.w);
+        if constexpr (kSerialSplits) {
+            res = acc0;
+        } else {
+            res.x = (acc0.x + acc1.x) + (acc2.x + acc3.x);
+            res.y = (acc0.y + acc1.y) + (acc2.y + acc3.y);
+            res.z = (acc0.z + acc1.z) + (acc2.z + acc3.z);
+            res.w = (acc0.w + acc1.w) + (acc2.w + acc3.w);
+        }
         *reinterpret_cast<float4*>(out + off) = res;
     }
 
@@ -168,6 +180,14 @@ CUTLASS_DEVICE void reduce_splits_body(float* __restrict__ out,
     }
     for (uint32_t r = square_tid; r < num_rows; r += kNumThreads) {
         const uint32_t row = m_base + r;
+        if constexpr (kSerialSplits) {
+            float sum = 0.f;
+            #pragma unroll
+            for (uint32_t s = 0; s < kNumSplits; ++s)
+                sum += ws_s[kSplitMinor ? int64_t(row) * kNumSplits + s : int64_t(s) * num_tokens + row];
+            sqrsum[row] = sum;
+            continue;
+        }
         float a0 = 0.0f, a1 = 0.0f, a2 = 0.0f, a3 = 0.0f;
         if constexpr (kNumSplits % 4 == 0) {
             if constexpr (kSplitMinor) {
@@ -850,24 +870,43 @@ tf32_hc_prenorm_gemm_device(
             ((float2*)(&v_))[1]=__bfloat1622float2((reinterpret_cast<__ppu_bfloat162*>(&raw))[1]);
             *(float4*)(x_f+i*4)=v_;
         }
-        for(int j=0;j<16;++j){
+        if constexpr ((kKernelVariant & (1u << 24)) != 0) {
+            // Original EKK: add each pair of squares, then add that rounded
+            // pair into one accumulator per row. Keep the BF16 inputs live.
             #pragma unroll
-            for(int i=0;i<2;++i){ float v=x_f[j*2+i]; sq4[i]+=v*v; }
+            for (int j = 0; j < 8; ++j) {
+                #pragma unroll
+                for (int i = 0; i < 2; ++i) {
+                    float a = x_f[j * 4 + i], b = x_f[j * 4 + i + 2];
+                    float pair = fmaf(a, a, b * b);
+                    sq4[i] += pair;
+                }
+            }
+        } else {
+            for(int j=0;j<16;++j){
+                #pragma unroll
+                for(int i=0;i<2;++i){ float v=x_f[j*2+i]; sq4[i]+=v*v; }
+            }
         }
     };
     auto doGemm=[&](int buf,int kh){
         float* Bb=sB+buf*lB_BUF;
         float Bl[8];
+        // MiMo publishes only N8. The second N16 MMA tile has no consumers.
+        constexpr int kBGroups = (kKernelVariant & (1u << 24)) && SHAPE_N <= 16 ? 1 : 2;
         for(int ki=0;ki<8;++ki){
             const int gki=kh*8+ki;
             #pragma unroll
-            for(int g=0;g<2;++g) tsm_ld_swzl_b32(Bl+g*4,Bb,g*16,(gki%4)*8,gki/4,0);
+            for(int g=0;g<kBGroups;++g) tsm_ld_swzl_b32(Bl+g*4,Bb,g*16,(gki%4)*8,gki/4,0);
             // Feed round-to-nearest-even TF32 bits directly to MMA.
             uint32_t b_tf32[8];
             #pragma unroll
-            for(int i=0;i<8;++i)
-                b_tf32[i] = cutlass::NumericConverter<cutlass::tfloat32_t, float>::convert(Bl[i]).raw();
-            for(int j=0;j<2;++j)
+            for(int i=0;i<kBGroups*4;++i)
+                if constexpr ((kKernelVariant & (1u << 24)) != 0)
+                    b_tf32[i] = static_cast<uint32_t>(__awmma_cnvt_tf32_f32_rna(Bl[i]));
+                else
+                    b_tf32[i] = cutlass::NumericConverter<cutlass::tfloat32_t, float>::convert(Bl[i]).raw();
+            for(int j=0;j<kBGroups;++j)
                 mma_tf32(of+j*8, reinterpret_cast<const uint32_t*>(x_f+ki*4), b_tf32+j*4);
         }
     };
@@ -980,7 +1019,14 @@ tf32_hc_prenorm_gemm_device(
 
     // sqrsum reduce
     #pragma unroll
-    for(int i=0;i<2;++i) sq_l[i]=reduce4(sq4[i]);
+    for(int i=0;i<2;++i) {
+        if constexpr ((kKernelVariant & (1u << 24)) != 0) {
+            float value = sq4[i];
+            value += __shfl_xor_sync(0xffffffff, value, 1);
+            value += __shfl_xor_sync(0xffffffff, value, 2);
+            sq_l[i] = value;
+        } else sq_l[i]=reduce4(sq4[i]);
+    }
     if((tid%4)==0){
         #pragma unroll
         for(int i=0;i<2;++i){
@@ -1001,7 +1047,7 @@ tf32_hc_prenorm_gemm_device(
         }
     }
 
-    if constexpr (kNumSplits > 1)
+    if constexpr (kNumSplits > 1 && (kKernelVariant & (1u << 25)) == 0)
     {
         // Reuse the head of the (fully consumed) A buffer as the "am I last" flag
         __syncthreads();
@@ -1014,7 +1060,8 @@ tf32_hc_prenorm_gemm_device(
         __syncthreads();
         if (*s_flag != 0u)
             hc_detail::reduce_splits_body<SHAPE_N, BLOCK_M, kNumSplits, kReduceThreads,
-                                         /*kSplitMinor=*/kSplitMinor, /*kRotateSquareWork=*/(kKernelVariant & 16) != 0>(
+                                         /*kSplitMinor=*/kSplitMinor, /*kRotateSquareWork=*/(kKernelVariant & 16) != 0,
+                                         /*kSerialSplits=*/(kKernelVariant & (1u << 24)) != 0>(
                 out, sqrsum, ws, ws_s, m_base, num_tokens, tid);
     }
 
