@@ -301,6 +301,19 @@ struct PPU0015_MegaMoEScheduler : MegaMoEGemm1Scheduler {
         return true;
     }
 
+    CUTLASS_DEVICE void balance_scatter_tail(uint32_t& m, uint32_t& n) const {
+        // Visit partial M blocks early. For the final expert, keep all N tiles
+        // of the partial block together at the end of the grid traversal.
+        if (curr_group_idx + 1 == kNumGroups) {
+            const uint32_t task = (current_iter - 1u) * gridDim.x + blockIdx.x;
+            const uint32_t tile = task - curr_cumsum * kNumNBlocks;
+            m = tile / kNumNBlocks;
+            n = tile % kNumNBlocks;
+        } else {
+            m = (curr_group_m - 1) / BLOCK_M - m;
+        }
+    }
+
     __device__ __forceinline__ int32_t curr_problem_m() const { return curr_group_m; }
     __device__ __forceinline__ int32_t problem_index() const { return curr_group_idx; }
     __device__ __forceinline__ int64_t curr_offset_a() const {

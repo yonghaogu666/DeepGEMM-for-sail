@@ -12,6 +12,7 @@
 #include <string>
 #include <tuple>
 #include "../ppu0015/common_fp4.hpp"
+#include <deep_gemm/common/types.cuh>
 #include <deep_gemm/layout/ppu0010_dispatch_layout.cuh>
 #include <deep_gemm/epilogue/gated_activation.cuh>
 
@@ -87,7 +88,10 @@ static Stage1RoutePolicy select_stage1_routes(
     return token_waves_fit && !spread_peer_work ? Stage1RoutePolicy::PerToken : Stage1RoutePolicy::PerPeer;
 }
 
-struct MegaMoEL2Config : MegaMoEPhaseConfig {};
+struct MegaMoEL2Config : MegaMoEPhaseConfig {
+    bool warp_pipeline = false;
+    bool overlap_scatter = false;
+};
 
 struct MegaMoEConfig {
     MegaMoEL1Config l1;
@@ -245,6 +249,25 @@ static MegaMoEL1Config get_l1_config(
     return {config, select_l1_copy_blocks(expected_m, n, k, num_experts_per_rank, config, k_tiles_per_flag), k_tiles_per_flag};
 }
 
+// A contiguous scale transfer has no padding between its 64-row panels.
+static int fp4_scale_padding(int rows, int stages) {
+    return (ceil_div(rows, 64) * stages - 1) * 32;
+}
+
+// Reserve the same BF16 ring as the warp scatter epilogue.
+static MegaMoEL2Config make_warp_scatter_config(
+    MegaMoEPhaseConfig tile, int n, bool compact_scales, bool overlap_scatter) {
+    tile.block_m = scatter_pipeline::kBlockM;
+    tile.smem_size = std::get<0>(deep_gemm_fp4_common::get_smem_config_fp4(
+        tile.num_stages, tile.block_m, tile.block_n, tile.warp_m, tile.warp_n, tile.block_k, n, false, false));
+    tile.smem_size += scatter_pipeline::num_slots(overlap_scatter) * scatter_pipeline::kRowsPerSlot *
+                      tile.block_n * sizeof(uint16_t);
+    if (compact_scales)
+        tile.smem_size -= fp4_scale_padding(tile.block_m, tile.num_stages) +
+                          fp4_scale_padding(tile.block_n, tile.num_stages);
+    return {tile, true, overlap_scatter};
+}
+
 static MegaMoEL2Config get_l2_config(
     int shape_m, int expected_m, int n, int k, int num_experts_per_rank, int num_sms,
     const std::optional<Tile>& tile = std::nullopt) {
@@ -267,10 +290,59 @@ static MegaMoEL2Config get_l2_config(
             config.num_stages, config.block_m, config.block_n, config.warp_m, config.warp_n,
             config.block_k, n, false, false));
     DG_HOST_ASSERT(config.block_n == 128 || config.block_n == 256);
+    if (config.block_m == 256 && config.block_n == 256)
+        return make_warp_scatter_config(config, n, false, false);
     // Scatter needs two accumulator tiles in addition to the mainloop resource contract.
     config.smem_size = std::max(config.smem_size, 2 * (config.block_m / config.warp_m) *
                                 16 * config.block_n * static_cast<int>(sizeof(float)));
     return {config};
+}
+
+// Flash EP32, without replicas. Limit this pipeline to the measured one- and
+// two-tile range. Smaller loads and larger prefills keep the generic selector.
+static constexpr int kMaxRegisterBlockM = 288;
+static constexpr int kMinRegisterRows = 32;
+
+static bool use_fp4_register_pipeline(int ranks, int experts, int topk, int hidden, int intermediate, int tokens) {
+    if (ranks != 32 || experts != 384 || topk != 6 || hidden != 5120 || intermediate != 2304)
+        return false;
+    const int64_t rows = int64_t(tokens) * topk / (experts / ranks);
+    return rows >= kMinRegisterRows && rows <= 2 * kMaxRegisterBlockM;
+}
+
+static CopyTile select_register_tile(int rows) {
+    // Under uniform routing the per-expert standard deviation is about sqrt(rows).
+    // Reserve half a deviation before committing to a single pass with the largest tile.
+    const int blocks = rows + 0.5 * std::sqrt(rows) <= kMaxRegisterBlockM ? 1 : 2;
+    constexpr CopyTile candidates[] = {
+        {128, 256,  64, 64, 64, 4},
+        {192, 256, 128, 48, 64, 3},
+        {256, 256, 128, 64, 64, 3},
+    };
+    for (const auto& tile : candidates)
+        if (rows + tile.wm / 2 <= blocks * tile.bm)
+            return tile;
+    return {kMaxRegisterBlockM, 256, 128, 48, 64, 3};
+}
+
+static MegaMoEConfig get_register_pipeline_config(
+    int num_ranks, int num_experts_per_rank, int num_max_tokens_per_rank,
+    int hidden, int intermediate_hidden, int expected_m, int num_sms) {
+    const int n = intermediate_hidden * 2, k = hidden / 2;
+    // expected_expert_rows includes one extra row for the generic selector.
+    const int rows = expected_m - 1;
+    const auto [bm, bn, bk, wm, wn, stages] = select_register_tile(rows);
+    const int smem = std::get<0>(deep_gemm_fp4_common::get_smem_config_fp4(
+        stages, bm, bn, wm, wn, bk, n, false, false)) - fp4_scale_padding(bm, stages);
+    const MegaMoEL1Config l1{{num_sms, bm, bn, bk, wm, wn, stages, smem}, 4, aligned_copy_ktpf(k, bk)};
+    DG_HOST_ASSERT(smem <= 256 * 1024 && fused_tile_fits(l1, num_ranks, num_experts_per_rank));
+
+    constexpr int block_m = scatter_pipeline::kBlockM;
+    // Overlap writeback when most experts fit in three G2 tiles under uniform routing.
+    const bool overlap_scatter = rows + 2 * std::sqrt(rows) <= 3 * block_m;
+    const auto l2 = make_warp_scatter_config(
+        {num_sms, block_m, 256, 128, 64, 64, 3, 0}, hidden, true, overlap_scatter);
+    return {l1, l2};
 }
 
 inline TuningConfig tuning_config(const TuningWorkload& workload) {
@@ -290,14 +362,19 @@ static const char* gated_activation_name(GatedActivation activation) {
 static const MegaMoEConfig& get_mega_moe_config(
     int num_ranks, int num_experts_per_rank, int num_max_tokens_per_rank,
     int hidden, int intermediate_hidden, int expected_m, int num_sms,
-    int num_tokens, int num_topk, GatedActivation activation) {
+    int num_tokens, int num_topk, GatedActivation activation, bool register_pipeline) {
     auto key = std::make_tuple(num_ranks, num_experts_per_rank, num_max_tokens_per_rank,
                                hidden, intermediate_hidden, expected_m, num_sms,
-                               num_tokens, num_topk, activation);
+                               num_tokens, num_topk, activation, register_pipeline);
     static thread_local std::map<decltype(key), MegaMoEConfig> cache;
     if (const auto found = cache.find(key); found != cache.end())
         return found->second;
 
+    if (register_pipeline) {
+        auto config = get_register_pipeline_config(num_ranks, num_experts_per_rank, num_max_tokens_per_rank,
+                                                   hidden, intermediate_hidden, expected_m, num_sms);
+        return cache.emplace(std::move(key), config).first->second;
+    }
     const auto tuning = tuning_config(
         {Precision::W4A4, num_ranks, num_ranks * num_experts_per_rank, num_topk,
          hidden, intermediate_hidden, num_tokens, gated_activation_name(activation)});

@@ -98,6 +98,16 @@ CUTLASS_DEVICE bool fetch_scatter_work(
         state.curr_group_idx ++, state.curr_cumsum = current_m_block_cumsum;
         state.curr_cumsum_m += state.curr_group_m;
     }
+    if constexpr (GroupSpan == 8) {
+        // A grid stride divisible by the M run length keeps the same CTAs
+        // on the tail across N tiles. Pair M blocks to distribute that work.
+        if (!(num_m_blocks & 1) || gridDim.x % num_m_blocks == 0) {
+            MegaMoETileOrder<Scheduler::kNumNBlocks, Scheduler::kNumRanks, 2>::get_block_idx(
+                num_m_blocks, next_block_idx - state.curr_cumsum * Scheduler::kNumNBlocks,
+                m_block_idx, n_block_idx);
+            return true;
+        }
+    }
     MegaMoETileOrder<Scheduler::kNumNBlocks, Scheduler::kNumRanks, GroupSpan>::get_block_idx(
         num_m_blocks, next_block_idx - state.curr_cumsum * Scheduler::kNumNBlocks,
         m_block_idx, n_block_idx);
