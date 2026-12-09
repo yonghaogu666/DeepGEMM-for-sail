@@ -293,8 +293,9 @@ public:
     // Optionally append 1s until problem shape is rank-4 in case its is only rank-3 (MNK)
     auto problem_shape_MNKL = append<4>(params.problem_shape, Int<1>{});
     auto M = get<0>(problem_shape_MNKL);
-    auto N = get<1>(problem_shape_MNKL);
-    auto K = get<2>(problem_shape_MNKL);
+    // Use JIT-known geometry while retaining the dynamic-dimension fallback.
+    const int N = TileScheduler::SHAPE_N > 0 ? static_cast<int>(TileScheduler::SHAPE_N) : get<1>(problem_shape_MNKL);
+    const int K = TileScheduler::SHAPE_K > 0 ? static_cast<int>(TileScheduler::SHAPE_K) : get<2>(problem_shape_MNKL);
     auto L = get<3>(problem_shape_MNKL);
 
     // Preconditions
