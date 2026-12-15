@@ -1,4 +1,5 @@
 #pragma once
+#include <type_traits>
 #include <deep_gemm/epilogue/activation_quant_ops.cuh>
 #include <deep_gemm/impls/mega_moe_io.cuh>
 
@@ -109,7 +110,7 @@ CUTLASS_DEVICE void warp_quantize_four_bf16_groups(
 
 // Flatten valid expert rows for quantization, then map back to pool offsets.
 // Quantized rows use the pool offsets described by the GEMM2 metadata.
-template <uint32_t kEPR, uint32_t kWidth, bool GroupActivationScales = false>
+template <uint32_t kEPR, uint32_t kWidth, bool GroupActivationScales = false, bool ReuseRowMapping = false>
 CUTLASS_DEVICE void fp8_mega_moe_quantize_valid_pool_kernel_device(
         const int32_t* metadata, const __ppu_bfloat16* input,
         cutlass::float_e4m3_t* output, float* scales) {
@@ -154,42 +155,60 @@ CUTLASS_DEVICE void fp8_mega_moe_quantize_valid_pool_kernel_device(
     constexpr uint32_t groups_per_row = GroupActivationScales ? kWidth / 128 : 1;
     constexpr uint32_t groups_per_item = GroupActivationScales && kWidth % 512 == 0 ? 4 : 1;
     constexpr uint32_t items_per_row = groups_per_row / groups_per_item;
-    const uint64_t work_items = uint64_t(total) * items_per_row;
-    const bool binary_search = work_items <= warps * kEPR / search_steps;
-    uint32_t expert = 0;
-    for (uint64_t item = warp; item < work_items; item += warps) {
-        const uint32_t row = item / items_per_row;
-        if (binary_search) {
-            uint32_t lo = expert, hi = kEPR;
-            while (lo < hi) {
-                const uint32_t mid = (lo + hi) / 2;
-                if (row >= at(end, mid)) lo = mid + 1;
-                else hi = mid;
-            }
-            expert = lo;
-        } else {
-            while (expert < kEPR && row >= at(end, expert)) ++expert;
-        }
-        if (expert >= kEPR) break;
-        const uint32_t pool_row = at(source, expert) + row - at(begin, expert);
-        if constexpr (GroupActivationScales) {
-            const uint32_t group = (item % items_per_row) * groups_per_item;
-            const int64_t base = int64_t(pool_row) * kWidth + group * 128;
-            float* group_scales = scales + int64_t(pool_row) * groups_per_row + group;
-            if constexpr (groups_per_item == 4) {
-                warp_quantize_four_bf16_groups(input + base, output + base, group_scales, lane);
+    // A warp normally handles one segment. With enough rows it can reuse
+    // one expert lookup and pool offset across all segments of the row.
+    const auto quantize = [&](auto segments_per_task) {
+        constexpr uint32_t segments = decltype(segments_per_task)::value;
+        constexpr uint32_t tasks_per_row = items_per_row / segments;
+        const uint64_t work_items = uint64_t(total) * tasks_per_row;
+        const bool binary_search = work_items <= warps * kEPR / search_steps;
+        uint32_t expert = 0;
+        for (uint64_t item = warp; item < work_items; item += warps) {
+            const uint32_t row = item / tasks_per_row;
+            if (binary_search) {
+                uint32_t lo = expert, hi = kEPR;
+                while (lo < hi) {
+                    const uint32_t mid = (lo + hi) / 2;
+                    if (row >= at(end, mid)) lo = mid + 1;
+                    else hi = mid;
+                }
+                expert = lo;
             } else {
-                float values[4];
-                #pragma unroll
-                for (int i = 0; i < 4; ++i)
-                    values[i] = __bfloat162float(input[base + lane * 4 + i]);
-                fp8_blockwise::quantize_group(values, reinterpret_cast<__hg_fp8_e4m3*>(output) + base,
-                    group_scales, lane);
+                while (expert < kEPR && row >= at(end, expert)) ++expert;
             }
-        } else {
-            warp_quantize_bf16_row_common<kWidth>(input, output, scales, pool_row, lane);
+            if (expert >= kEPR) break;
+            const uint32_t pool_row = at(source, expert) + row - at(begin, expert);
+            if constexpr (GroupActivationScales) {
+                const uint32_t first = (item % tasks_per_row) * segments;
+                for (uint32_t segment = 0; segment < segments; ++segment) {
+                    const uint32_t group = (first + segment) * groups_per_item;
+                    const int64_t base = int64_t(pool_row) * kWidth + group * 128;
+                    float* group_scales = scales + int64_t(pool_row) * groups_per_row + group;
+                    if constexpr (groups_per_item == 4) {
+                        warp_quantize_four_bf16_groups(input + base, output + base, group_scales, lane);
+                    } else {
+                        float values[4];
+                        #pragma unroll
+                        for (int i = 0; i < 4; ++i)
+                            values[i] = __bfloat162float(input[base + lane * 4 + i]);
+                        fp8_blockwise::quantize_group(values, reinterpret_cast<__hg_fp8_e4m3*>(output) + base,
+                            group_scales, lane);
+                    }
+                }
+            } else {
+                warp_quantize_bf16_row_common<kWidth>(input, output, scales, pool_row, lane);
+            }
+        }
+    };
+
+    if constexpr (ReuseRowMapping && GroupActivationScales && groups_per_item == 4) {
+        constexpr uint32_t kMinRowsForMappingReuse = 1536;
+        if (total >= kMinRowsForMappingReuse) {
+            quantize(std::integral_constant<uint32_t, items_per_row>{});
+            return;
         }
     }
+    quantize(std::integral_constant<uint32_t, 1>{});
 }
 
 template <
@@ -482,12 +501,13 @@ CUTLASS_DEVICE void dispatch_gemm1_device(
 
 namespace deep_gemm::mega_moe::fp8_channelwise {
 
-template <int Experts, int Width, int Threads, uint64_t MetadataOffset, bool GroupActivationScales = false>
+template <int Experts, int Width, int Threads, uint64_t MetadataOffset,
+          bool GroupActivationScales = false, bool ReuseRowMapping = false>
 __global__
 __launch_bounds__(Threads, 1) void sm89_fp8_mega_moe_quantize_local_pool(int64_t sb_base, const __ppu_bfloat16* input,
                                                                          cutlass::float_e4m3_t* output, float* scales) {
     const auto* metadata = reinterpret_cast<const int32_t*>(sb_base + MetadataOffset);
-    mega_moe::fp8_channelwise::fp8_mega_moe_quantize_valid_pool_kernel_device<Experts, Width, GroupActivationScales>(
+    mega_moe::fp8_channelwise::fp8_mega_moe_quantize_valid_pool_kernel_device<Experts, Width, GroupActivationScales, ReuseRowMapping>(
         metadata, input, output, scales);
 }
 

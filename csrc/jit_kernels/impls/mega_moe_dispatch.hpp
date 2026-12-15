@@ -135,7 +135,7 @@ public:
     struct LaunchInfo {
         int groups, n, num_threads;
         uint64_t metadata_offset;
-        bool fast_math, group_activation_scales;
+        bool fast_math, group_activation_scales, reuse_row_mapping;
     };
     struct Params {
         int64_t sym_buffer_base;
@@ -154,10 +154,11 @@ public:
         return fmt::format(R"DGMEGA(#define DG_MOE_FAST_MATH {}
 #include <deep_gemm/impls/fp8_channelwise_mega_moe_dispatch_gemm1.cuh>
 static void __instantiate_kernel() {{
-    auto ptr = reinterpret_cast<void*>(&deep_gemm::mega_moe::fp8_channelwise::sm89_fp8_mega_moe_quantize_local_pool<{}, {} / 2, {}, {}, {}>);
+    auto ptr = reinterpret_cast<void*>(&deep_gemm::mega_moe::fp8_channelwise::sm89_fp8_mega_moe_quantize_local_pool<{}, {} / 2, {}, {}, {}, {}>);
 }}
 )DGMEGA",
-            int(c.fast_math), c.groups, c.n, c.num_threads, c.metadata_offset, c.group_activation_scales);
+            int(c.fast_math), c.groups, c.n, c.num_threads, c.metadata_offset,
+            c.group_activation_scales, c.reuse_row_mapping);
     }
     static void launch_impl(const KernelHandle& kernel, const LaunchConfigHandle& config, const Args& args) {
         const auto& p = args.kernel_params;
@@ -174,7 +175,7 @@ inline void fp8_channelwise_mega_moe_quantize_local_pool_kernel(
         config.group_activation_scales ? "fp8_group128_mega_moe_quantize_local_pool" :
                                          "fp8_channelwise_mega_moe_quantize_local_pool",
         {config.dispatch.num_experts_per_rank, config.n, 128, buffer.gemm2_metadata,
-         config.fast_math, config.group_activation_scales},
+         config.fast_math, config.group_activation_scales, config.reuse_quant_row_mapping},
         {dim3(config.tile.num_sms * 4), dim3(128), 0},
         {sym_buffer.base, math::advance_ptr<at::BFloat16>(base, buffer.bf16_scratch),
          base + buffer.l2_acts, math::advance_ptr<float>(base, buffer.l2_scales)}};

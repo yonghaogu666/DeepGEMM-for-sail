@@ -305,6 +305,7 @@ struct Gemm1Config {
     bool cache_group_scales = false;
     bool predecode_weights = false;
     bool fused_group_quantization = false;
+    bool reuse_quant_row_mapping = false;
     bool paired_fp4_decode = false;
     W4A8InputSchedule input_schedule = W4A8InputSchedule::Wait;
     w4fa8::FragmentPolicy fragment = w4fa8::FragmentPolicy::FullK;
@@ -700,8 +701,8 @@ inline int fp8_gemm1_ctas(const Gemm1Config& c, int tokens, int pulls) {
 inline w4fa8::NativeKernelConfig w4a8_gemm_config(int expected, int n, int k, int groups,
                                                  const std::optional<Tile>& tile, bool group_activation_scales,
                                                  bool predecoded_weights = false) {
-    // Direct activation/scatter epilogues consume complete N256 tiles.
-    // Keep these constraints inside selection, including shared-memory fitting.
+    // Gated activation supports N128 tiles; scatter requires N256 alignment.
+    // Keep the logical width and shared-memory constraints inside selection.
     TORCH_CHECK(n % 256 == 0, "W4A8 MegaMoE requires complete 256-column tiles");
     if (predecoded_weights) {
         TORCH_CHECK(group_activation_scales && tile, "predecoded MegaMoE requires a group128 tile");
@@ -728,8 +729,8 @@ inline w4fa8::NativeKernelConfig w4a8_gemm_config(int expected, int n, int k, in
     const auto* spec = std::get_if<w4fa8::NativeKernelConfig>(&plan);
     TORCH_CHECK(spec, "W4A8 MegaMoE requires a native tile");
     c = spec->tile;
-    TORCH_CHECK(c.block_n % 256 == 0 && n % c.block_n == 0 && c.warp_k == c.block_k,
-                "W4A8 MegaMoE requires complete 256-column tiles and one K warp");
+    TORCH_CHECK(c.block_n % 128 == 0 && n % c.block_n == 0 && c.warp_k == c.block_k,
+                "W4A8 MegaMoE requires complete 128-column tiles and one K warp");
     TORCH_CHECK(w4a8_scatter_smem_size(c, k) <= 256 * 1024,
                 "W4A8 MegaMoE tile exceeds shared memory capacity");
     return *spec;
@@ -792,7 +793,7 @@ inline const MegaMoEPrecisionConfigs& get_mega_moe_precision_configs(
             capacity == 128 && (tokens == 32 || tokens == 128) && activation == "situ";
         if (mimo_decode && g1.tile.warp_m == 16)
             g1.tile.warp_n = 32;
-        else if (mimo_decode && g1.tile.warp_m > 16)
+        else if ((mimo_decode || tuning.gemm1.rolling_k32) && g1.tile.warp_m > 16)
             g1.fragment = w4fa8::FragmentPolicy::RollingK32;
         auto c = make_gemm1_config(ranks, experts, topk, capacity, hidden,
                                    sizeof(float) * (group_scales ? hidden / 128 : 1));
@@ -804,6 +805,9 @@ inline const MegaMoEPrecisionConfigs& get_mega_moe_precision_configs(
         // retired mainloop storage, avoiding a separate pool traversal/launch.
         c.fused_group_quantization = group_scales && (tuning.gemm1.fused_group_quantization ||
             (!predecoded && expected <= 16 && g1.tile.block_m <= 32));
+        TORCH_CHECK(!c.fused_group_quantization || g1.tile.block_n % 256 == 0,
+                    "fused group128 quantization requires complete 256-column tiles");
+        c.reuse_quant_row_mapping = tuning.gemm1.reuse_quant_row_mapping;
         c.paired_fp4_decode = mimo_decode && g1.tile.warp_m == 16 && g1.fragment == w4fa8::FragmentPolicy::FullK;
         c.dispatch.block_m = g1.tile.block_m;
         c.tile.block_m = g1.tile.block_m; c.tile.block_n = g1.tile.block_n; c.tile.block_k = g1.tile.block_k;
@@ -834,6 +838,8 @@ inline const MegaMoEPrecisionConfigs& get_mega_moe_precision_configs(
             g2_tile = Tile{16, 256, 128, 16, 32, 2};
         const auto g2 = w4a8_gemm_config(expected, hidden, intermediate, groups,
                                         g2_tile, group_scales, predecoded);
+        TORCH_CHECK(g2.tile.block_n % 256 == 0,
+                    "W4A8 MegaMoE scatter requires complete 256-column tiles");
         auto& scatter = result.l2;
         scatter.group_activation_scales = group_scales;
         scatter.cache_group_scales = tuning.cache_group_scales;
@@ -877,8 +883,12 @@ inline const MegaMoEPrecisionConfigs& get_mega_moe_precision_configs(
     g2.n = hidden; g2.k = intermediate;
     g2.num_ranks = ranks; g2.num_groups = groups; g2.num_master_groups = masters;
     if (precision == Precision::FP8Channelwise || precision == Precision::W4A8 ||
-        precision == Precision::W4A8Group128)
-        g1.dispatch.pull_group_size = channel_pull_group_size(g1, expected);
+        precision == Precision::W4A8Group128) {
+        g1.dispatch.pull_group_size = tuning.gemm1.pull_group_size.value_or(channel_pull_group_size(g1, expected));
+        TORCH_CHECK(g1.dispatch.pull_group_size > 0 &&
+                    g1.dispatch.pull_ctas % g1.dispatch.pull_group_size == 0,
+                    "pull group size must divide the number of pull CTAs");
+    }
     if (groups >= 128) {
         g1.metadata.block_m = g2.block_m;
         g1.metadata.valid_rows = precision == Precision::FP8Blockwise ||

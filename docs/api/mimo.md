@@ -19,7 +19,7 @@ or extra FP4 compiler flags are needed.
 
 ## Group-128 W4A8 MegaMoE
 
-DeepGEMM selects both tiles before allocating shared memory. The MiMo
+DeepGEMM selects both tiles before allocating shared memory. The original MiMo
 schedule applies to EP8 and EP16 with 384 experts, top-8 SiTU routing,
 hidden size 2048, intermediate size 5120, capacity 128 and 32 or 128 input
 tokens per rank. Predecoded weights retain the generic policy.
@@ -29,6 +29,9 @@ tokens per rank. Predecoded weights retain the generic policy.
 * Only EP8 at 32 tokens overrides GEMM2 with a 16×256×128 block,
   16×32 warp and two stages. Call the standard `fp8_fp4_mega_moe` API
   without a tile override.
+
+The [EP8 M256 profile](../performance/mimo_v3_bs64.md) additionally
+matches capacity 256 on 39-CU devices. It does not change the EP16 profile.
 
 ## IHC and language head
 

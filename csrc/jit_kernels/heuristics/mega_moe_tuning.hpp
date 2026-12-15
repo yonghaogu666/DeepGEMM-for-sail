@@ -43,6 +43,9 @@ struct Gemm1Tuning {
     BlockwiseGemm1Tuning blockwise{};
     bool fused_group_quantization = false;
     W4A8InputSchedule input_schedule = W4A8InputSchedule::Wait;
+    std::optional<int> pull_group_size{};
+    bool rolling_k32 = false;
+    bool reuse_quant_row_mapping = false;
 };
 
 struct Gemm2Tuning {
@@ -240,6 +243,9 @@ inline TuningConfig select_tuning(const TuningWorkload& w) {
         {"mimo_v3_group128", P::W4A8Group128, 8, 384, 8, 2048, 5120, "situ",
          {{16, {w4a8_m16n256s3}}, {32, {w4a8_m16n256s3}}, {64, {w4a8_m16n256s3}},
           {128, group128_fused_g1, {w4a8_m32n256s3}}}, false, 0, 39},
+        {"mimo_v3_group128", P::W4A8Group128, 8, 384, 8, 2048, 5120, "situ",
+         {{256, {.tile = Tile{64, 128, 128, 64, 32, 3}, .pull_ctas = 12,
+                 .pull_group_size = 12, .rolling_k32 = true, .reuse_quant_row_mapping = true}}}, false, 256, 39},
         {"mimo_v3_group128", P::W4A8Group128, 8, 384, 8, 2048, 5120, "situ", mimo_group128_prefill, false, 0, 39},
         {"mimo_v3_group128", P::W4A8Group128, 16, 384, 8, 2048, 5120, "situ",
          {{16, {w4a8_m16n256s3}}, {32, {w4a8_m16n256s3}, {small16}},

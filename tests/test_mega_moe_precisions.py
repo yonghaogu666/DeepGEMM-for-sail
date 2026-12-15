@@ -125,7 +125,7 @@ W4A8_GROUP128_MIMO = (
                 tokens=(16, 32, 64, 96, 128, 1024, 2048, 4096, 8192),
                 precision="w4a8", activation_group_size=128, routing="random", worlds=(8,)),
     MegaMoECase("mimo_v3", 2048, 5120, 384, 8, 8192,
-                tokens=(16, 32, 64, 128, 1024, 2048, 4096, 8192), activation="situ",
+                tokens=(16, 32, 64, 128, 256, 1024, 2048, 4096, 8192), activation="situ",
                 precision="w4a8", activation_group_size=128, routing="random", worlds=(8,)),
 )
 
