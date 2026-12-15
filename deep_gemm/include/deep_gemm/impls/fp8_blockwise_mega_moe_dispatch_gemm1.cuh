@@ -13,8 +13,6 @@
 
 namespace deep_gemm::mega_moe::fp8_blockwise {
 
-constexpr int kActivationRowStride = 258;
-
 // Gate/up retain native 128-row blockwise weight-scale groups.
 template <int kN, int kK, int kComputeM, class Builder>
 struct Gemm1 {
@@ -22,9 +20,18 @@ struct Gemm1 {
     using ElementB = cutlass::float_e4m3_t;
     static constexpr int kTileN = Builder::BLOCK_N;
     static_assert(kTileN == 128 || kTileN == 256);
+    static constexpr bool kBatchPanels = Builder::WORK == mega::Gemm1WorkSchedule::DynamicPanelBatch;
+    // Each panel holds 128 gate and 128 up values. Align rows to one lane's
+    // quantization group for batched panels and to float2 otherwise.
+    static constexpr int kPanelN = 256;
+    static constexpr int kActivationRowStride = kPanelN + (kBatchPanels ? 128 / Builder::QUANT_LANES : 2);
+    static constexpr int kShortM = kBatchPanels ? 96 :
+        (kComputeM == 64 && !Builder::WRITE_PADDED_ROWS ? 32 : kComputeM);
+
     using TileShape = cute::Shape<cute::Int<kComputeM>, cute::Int<kTileN>, cute::_128>;
-    static constexpr int kWarpM = kComputeM == 64 ? 32 : kComputeM < 64 ? 16 : kComputeM / 4;
-    static constexpr int kWarpN = 64;
+    // BM96 uses a 2 x 8 warp layout so it can share a 512-thread CTA with BM128.
+    static constexpr int kWarpM = kComputeM <= 96 ? kComputeM / 2 : kComputeM / 4;
+    static constexpr int kWarpN = kComputeM == 96 ? 32 : 64;
     using WarpShape = cute::Shape<cute::Int<kWarpM>, cute::Int<kWarpN>, cute::_128>;
     using ScaleShape = cute::Shape<cute::_1, cute::_128, cute::_128>;
     using ScaleConfig = decltype(cutlass::detail::ppu_trivial_blockwise_scale_config<
@@ -51,11 +58,10 @@ struct Gemm1 {
     }
 };
 
-template <class Accum, class Coordinates>
+template <int kStride, class Accum, class Coordinates>
 __device__ __forceinline__ void store_g1_panel(Accum& accum, const Coordinates& coords,
         float* tile, int valid_rows, int col_base) {
     using namespace cute;
-    constexpr int kStride = kActivationRowStride;
     CUTLASS_PRAGMA_UNROLL
     for (int wm = 0; wm < size<1>(coords); ++wm) {
         CUTLASS_PRAGMA_UNROLL
@@ -81,13 +87,12 @@ __device__ __forceinline__ void store_g1_panel(Accum& accum, const Coordinates& 
 }
 
 template <int kN, int kNumThreads, bool kClamp, GatedActivation Activation,
-          bool kWritePaddedRows, int lanes, class PrefetchTicket>
+          bool kWritePaddedRows, int lanes, int kStride, class PrefetchTicket>
 __device__ __forceinline__ void quantize_g1_shared(float* tile, uint8_t* output, float* scales,
         int pool_rows, int valid_rows, int n_block, int thread, float swiglu_limit,
         float activation_alpha, float situ_beta, float situ_linear_beta,
         int writable_rows, const PrefetchTicket& prefetch_ticket) {
     using namespace cute;
-    constexpr int kStride = kActivationRowStride;
     __syncthreads();
     prefetch_ticket();
     static_assert(lanes == 8 || lanes == 16 || lanes == 32);
@@ -162,17 +167,20 @@ __device__ __forceinline__ void gemm1_block(
         clear(accum);
         auto k_iter = make_coord_iterator(shape<2>(gA));
         mainloop(params, inputs, accum, k_iter, int(size<2>(gA)), thread, smem);
-        __syncthreads();
+        // The blockwise ACTLIZE mainloop drains async copies and ends with a CTA barrier.
+        if constexpr (!G::kBatchPanels)
+            __syncthreads();
     };
-    static_assert(kComputeM * kActivationRowStride * sizeof(float) <= sizeof(typename Mainloop::SharedStorage));
+    constexpr int kStride = G::kActivationRowStride;
+    static_assert(kComputeM * kStride * sizeof(float) <= sizeof(typename Mainloop::SharedStorage));
     auto* shared = reinterpret_cast<float*>(smem);
-    constexpr int panels = 256 / G::kTileN;
+    constexpr int panels = G::kPanelN / G::kTileN;
     const int first_panel = n_block * panels;
     const auto store = [&](auto& accum, int panel, int col_offset) {
         auto identity = make_identity_tensor(make_shape(valid_rows, kN));
         auto tile = local_tile(identity, take<0, 2>(Tile{}), make_coord(0, panel));
-        store_g1_panel(accum, mma.get_thread_slice(thread).partition_C(tile),
-                       shared + col_offset, valid_rows, panel * G::kTileN);
+        store_g1_panel<kStride>(accum, mma.get_thread_slice(thread).partition_C(tile),
+                               shared + col_offset, valid_rows, panel * G::kTileN);
     };
     project(gate, first_panel);
     if constexpr (panels == 2) {
@@ -186,7 +194,8 @@ __device__ __forceinline__ void gemm1_block(
     }
     if constexpr (kClamp)
         swiglu_limit = __bfloat162float(__float2bfloat16(swiglu_limit));
-    quantize_g1_shared<kN, G::kNumThreads, kClamp, Activation, Builder::WRITE_PADDED_ROWS, Builder::QUANT_LANES>(
+    quantize_g1_shared<kN, G::kNumThreads, kClamp, Activation, Builder::WRITE_PADDED_ROWS,
+                       Builder::QUANT_LANES, kStride>(
         shared, output, output_scales, pool_rows, valid_rows, n_block, thread,
         swiglu_limit, activation_alpha, situ_beta, situ_linear_beta, writable_rows, prefetch_ticket);
 }
@@ -207,12 +216,18 @@ CUTLASS_DEVICE void dispatch_gemm1_kernel_device(
         uint64_t routing_bytes = 0) {
     static_assert(kRanks > 0 && kRanks <= 64 && kExperts % kRanks == 0);
     constexpr uint32_t kEpr = kExperts / kRanks;
-    constexpr uint32_t kBlockM = 128, kBlockN = 256;
     using ScheduledGemm = Gemm1<kN, kHidden, kComputeM, Builder>;
+    constexpr uint32_t kBlockM = 128, kBlockN = ScheduledGemm::kPanelN;
+    constexpr bool kBatchPanels = ScheduledGemm::kBatchPanels;
     constexpr uint32_t kWorkBatch = Builder::WORK_BATCH;
     constexpr uint32_t kThreads = ScheduledGemm::kNumThreads;
     constexpr uint32_t kWarps = kThreads / 32, kScales = kHidden / 128;
     constexpr uint32_t kNBlocks = kN / kBlockN;
+    static_assert(kWorkBatch > 0);
+    static_assert(!kBatchPanels ||
+                  (kComputeM == kBlockM && Builder::BLOCK_N == kBlockN && !Builder::WRITE_PADDED_ROWS &&
+                   kWorkBatch > 1 && kNBlocks % kWorkBatch == 0),
+                  "Batched N panels must share one unpadded M tile per queue ticket");
     constexpr bool kCompactDecode = Builder::PULL == mega::PullSchedule::Compact;
     constexpr bool kPipelinedPull = Builder::PULL != mega::PullSchedule::Direct;
     static_assert(!kPipelinedPull || 2 * kWarps * kHidden <=
@@ -236,7 +251,6 @@ CUTLASS_DEVICE void dispatch_gemm1_kernel_device(
     const uint32_t sm = blockIdx.x, thread = threadIdx.x;
     const uint32_t warp = thread / 32, lane = thread % 32;
     const layout::Workspace ws(workspace_base, kRanks, kExperts, cap, kTopk, routing_bytes);
-    static_assert(kWorkBatch > 0);
     if (sm == 0 && thread == 0)
         *ws.get_gemm1_work_count_ptr() = (kCTAs - kPullCTAs) * kWorkBatch;
     for (uint32_t g = sm * kThreads + thread;
@@ -254,9 +268,9 @@ CUTLASS_DEVICE void dispatch_gemm1_kernel_device(
         const auto rows = blocks.rows[0];
         striped = __all_sync(0xffffffffu, lane >= kEpr || (rows <= kComputeM && (kCompactDecode || rows > 0)));
     }
-    constexpr bool compact_experts = Builder::WORK == mega::Gemm1WorkSchedule::DynamicSingleTile;
+    constexpr bool kCompactExperts = kBatchPanels || Builder::WORK == mega::Gemm1WorkSchedule::DynamicSingleTile;
     bool single_tile = true;
-    if constexpr (compact_experts) {
+    if constexpr (kCompactExperts) {
         CUTLASS_PRAGMA_UNROLL
         for (uint32_t i = 0; i < decltype(blocks)::kChunks; ++i)
             single_tile &= __all_sync(0xffffffffu, blocks.rows[i] <= kComputeM);
@@ -266,9 +280,9 @@ CUTLASS_DEVICE void dispatch_gemm1_kernel_device(
         gemm2_meta.store_expert_layout<kEpr, kBlockM, kGemm2BlockM>(blocks, lane, gemm2_block_info);
     static_assert(kComputeM == 32 || kComputeM == 64 || kComputeM == 128 || kComputeM == 192);
     auto* work_counter = ws.get_gemm1_work_count_ptr();
-    constexpr bool static_work = Builder::WORK == mega::Gemm1WorkSchedule::Static;
-    constexpr bool kPrefetchTicket = !static_work && kAsyncScales;
-    constexpr uint32_t kTicketOffset = kComputeM * kActivationRowStride * sizeof(float);
+    constexpr bool kStaticWork = Builder::WORK == mega::Gemm1WorkSchedule::Static;
+    constexpr bool kPrefetchTicket = !kStaticWork && kAsyncScales;
+    constexpr uint32_t kTicketOffset = kComputeM * ScheduledGemm::kActivationRowStride * sizeof(float);
     static_assert(!kPrefetchTicket || (kWorkBatch == 1 &&
         kTicketOffset % alignof(uint32_t) == 0 && kTicketOffset + sizeof(uint32_t) <=
         ScheduledGemm::template shared_memory_bytes<kExperts>()));
@@ -377,7 +391,7 @@ CUTLASS_DEVICE void dispatch_gemm1_kernel_device(
     {
         mega_moe::ArrivalCache ready;
         uint32_t work = (sm - kPullCTAs) * kWorkBatch;
-        if constexpr (static_work) {
+        if constexpr (kStaticWork) {
             work = (sm + kCTAs - kPullCTAs) % kCTAs;
         } else if (sm < kPullCTAs) {
             queue.prime(thread, kWorkBatch);
@@ -387,9 +401,29 @@ CUTLASS_DEVICE void dispatch_gemm1_kernel_device(
         sched::MegaMoEGemm1Scheduler scheduler;
         sched::RowCountMegaMoEBlocks<kEpr, kComputeM, kBlockM, uint64_t> metadata{
             ws.get_expert_recv_count_sum_ptr()};
-        uint32_t m, n;
+        uint32_t m = 0, n = 0;
+        // Only the first panel of a ticket needs an expert lookup and an arrival wait.
+        const auto reuse_input = [&] { return kBatchPanels && work % kWorkBatch != 0; };
         const auto select_work = [&] {
-            if constexpr (compact_experts) {
+            if constexpr (kBatchPanels) {
+                if (reuse_input()) {
+                    ++n;
+                    return true;
+                }
+                // With no empty or multi-tile experts, pool index equals expert ID.
+                if (single_tile && total_blocks == kEpr) {
+                    if (work >= kEpr * kNBlocks)
+                        return false;
+                    const uint32_t expert = work / kNBlocks;
+                    scheduler.curr_group_idx = expert;
+                    scheduler.curr_group_m = blocks.expert_entry(expert).y;
+                    scheduler.curr_cumsum_m = expert * kBlockM;
+                    m = 0;
+                    n = work % kNBlocks;
+                    return true;
+                }
+            }
+            if constexpr (kCompactExperts) {
                 // With one compute tile per live expert the landing-block index is exact.
                 if (single_tile)
                     return scheduler.select_work<kComputeM, kNBlocks>(work, m, n, blocks);
@@ -424,6 +458,7 @@ CUTLASS_DEVICE void dispatch_gemm1_kernel_device(
             }
             return scheduler.select_work<kComputeM, kNBlocks>(work, m, n, metadata);
         };
+        // Keep selection in the loop condition. An in-body exit slows down BM192 on HGCC 2.2.
         #pragma clang loop licm(disable)
         while (select_work()) {
             const uint32_t expert = scheduler.curr_group_idx, rows = scheduler.curr_group_m;
@@ -432,7 +467,8 @@ CUTLASS_DEVICE void dispatch_gemm1_kernel_device(
             const uint32_t valid = mega_moe::detail::umin(kComputeM, rows - local_begin);
             const uint32_t base = scheduler.curr_cumsum_m + local_begin;
             const uint32_t first = base / kBlockM, last = (base + valid - 1) / kBlockM;
-            ready.wait(ws.get_l1_arrival_count_ptr(0), first, last, total_blocks);
+            if (!reuse_input())
+                ready.wait(ws.get_l1_arrival_count_ptr(0), first, last, total_blocks);
             asm volatile("" ::: "memory");
             uint32_t weight_expert = expert;
             const uint8_t* weight_base = w1;
@@ -456,20 +492,22 @@ CUTLASS_DEVICE void dispatch_gemm1_kernel_device(
                     ws.num_max_pool_tokens, valid, n, thread, reinterpret_cast<char*>(smem),
                     swiglu_limit, activation_alpha, situ_beta, situ_linear_beta, writable, prefetch_ticket);
             };
-            if constexpr (kComputeM == 64 && !Builder::WRITE_PADDED_ROWS) {
-                using SmallGemm = Gemm1<kN, kHidden, 32, Builder>;
-                static_assert(kThreads == SmallGemm::kNumThreads);
-                static_assert(SmallGemm::template shared_memory_bytes<kExperts>() <=
+            // Keep the landing layout and queue unchanged. A short tile must
+            // use the same CTA and fit in the scheduled tile's shared memory.
+            constexpr int kShortM = ScheduledGemm::kShortM;
+            if constexpr (kShortM < kComputeM) {
+                using ShortGemm = Gemm1<kN, kHidden, kShortM, Builder>;
+                static_assert(kThreads == ShortGemm::kNumThreads);
+                static_assert(ShortGemm::template shared_memory_bytes<kExperts>() <=
                               ScheduledGemm::template shared_memory_bytes<kExperts>());
-                // Keep one weight load when an expert only slightly exceeds BM32.
-                if (valid <= 32)
-                    run_compute(cute::Int<32>{});
+                if (valid <= kShortM)
+                    run_compute(cute::Int<kShortM>{});
                 else
-                    run_compute(cute::Int<64>{});
+                    run_compute(cute::Int<kComputeM>{});
             } else {
                 run_compute(cute::Int<kComputeM>{});
             }
-            if constexpr (static_work) {
+            if constexpr (kStaticWork) {
                 work += kCTAs;
             } else if (++work == batch_end) {
                 if (!kPrefetchTicket)

@@ -566,22 +566,23 @@ inline ScatterConfig fp8_blockwise_scatter_config(int n, int k, int groups, int 
         c.block_n = t[1];
         c.num_stages = t[5];
     }
-    TORCH_CHECK((c.block_m == 32 || c.block_m == 64 || c.block_m == 128 || c.block_m == 192) && c.num_stages >= 2 && c.num_stages <= 4);
+    c.reuse_smem = tuning.blockwise.reuse_smem;
+    TORCH_CHECK(valid_blockwise_scatter_tile(c.block_m, c.num_stages, c.reuse_smem),
+                "unsupported blockwise GEMM2 block_m or stage count");
     c.block_k = 128;
     c.warp_m = blockwise_scatter_warp_m(c.block_m);
     c.warp_n = c.block_n / 4;
     c.num_threads = threads(c.block_m, c.block_n, c.warp_m, c.warp_n);
-    // Mainloop and native epilogue share a prefix; scatter adds a disjoint,
-    // 128-byte-aligned BF16 tile. Prefer a full tile when the arena fits.
+    // Scatter can reuse the mainloop arena after its last read. Otherwise
+    // reserve a separate 128-byte-aligned BF16 tile.
     const int prefix = std::get<0>(deep_gemm_fp8_common::get_smem_config(
         c.num_stages, k, c.block_m, c.block_n, c.block_k));
     const auto smem_size = [&](int rows) {
         const int mainloop = ceil_div(prefix, 128) * 128;
         const int scatter = ceil_div(rows * c.block_n * 2, 128) * 128;
-        return tuning.blockwise.reuse_smem ? std::max(mainloop, scatter) : mainloop + scatter;
+        return c.reuse_smem ? std::max(mainloop, scatter) : mainloop + scatter;
     };
     constexpr int smem_capacity = 256 * 1024;
-    c.reuse_smem = tuning.blockwise.reuse_smem;
     c.warp_schedule = tuning.blockwise.warp_schedule;
     c.scratch_rows = tuning.blockwise.scratch_rows;
     if (!c.scratch_rows && smem_size(c.block_m) > smem_capacity)

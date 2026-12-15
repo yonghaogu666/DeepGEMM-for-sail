@@ -79,6 +79,12 @@ struct DistributedMegaMoEBlocks {
             if (expert == Experts && mask)
                 expert = chunk * 32 + uint32_t(__ffs(mask) - 1);
         }
+        entry = expert_entry(expert);
+        return true;
+    }
+
+    // The one-block-per-expert path already knows the expert and can skip the ballot.
+    CUTLASS_DEVICE uint4 expert_entry(uint32_t expert) const {
         uint32_t expert_rows = 0, first = 0;
         #pragma unroll
         for (uint32_t chunk = 0; chunk < kChunks; ++chunk) {
@@ -89,8 +95,7 @@ struct DistributedMegaMoEBlocks {
         }
         expert_rows = __shfl_sync(0xffffffffu, expert_rows, expert % 32);
         first = __shfl_sync(0xffffffffu, first, expert % 32);
-        entry = make_uint4(expert, expert_rows, first, first * BlockM);
-        return true;
+        return make_uint4(expert, expert_rows, first, first * BlockM);
     }
 
     template <class State>

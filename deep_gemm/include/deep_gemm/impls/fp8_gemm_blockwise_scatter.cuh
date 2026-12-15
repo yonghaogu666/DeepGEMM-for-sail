@@ -1,4 +1,5 @@
 #pragma once
+#include <deep_gemm/common/types.cuh>
 #include <deep_gemm/impls/fp8_gemm.cuh>
 #include <deep_gemm/scheduler/sm89_mega_moe.cuh>
 #include <deep_gemm/impls/moe_gemm_scatter.cuh>
@@ -217,8 +218,7 @@ template <int N, int K, int Groups, int MasterGroups, int Stages, int BlockM, in
 struct Gemm2Scatter {
     // Native blockwise mainloop and GroupedNoPad scheduler, with the existing
     // shared MoE epilogue adapter. The checkpoint scales remain 128x128.
-    static_assert((BlockM == 32 || BlockM == 64 || BlockM == 128 || BlockM == 192) &&
-                  Stages >= 2 && Stages <= 4);
+    static_assert(mega::valid_blockwise_scatter_tile(BlockM, Stages, ReuseScatterSmem));
     static constexpr int WarpM = BlockM == 64 ? 32 : (BlockM < 64 ? 16 : BlockM / 4);
     static constexpr int WarpN = BlockN / 4;
     using Tile = cute::Shape<cute::Int<BlockM>, cute::Int<BlockN>, cute::_128>;

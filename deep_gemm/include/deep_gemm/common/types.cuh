@@ -52,7 +52,13 @@ enum class MegaMoEPhaseKind { Linear1, Linear2 };
 
 namespace mega {
 enum class PullSchedule { Direct, Pipelined, Compact };
-enum class Gemm1WorkSchedule { Dynamic, DynamicSingleTile, Static };
+// DynamicPanelBatch assigns consecutive N panels of one M tile per queue ticket.
+enum class Gemm1WorkSchedule { Dynamic, DynamicSingleTile, Static, DynamicPanelBatch };
+
+constexpr CUTLASS_HOST_DEVICE bool valid_blockwise_scatter_tile(int block_m, int stages, bool reuse_smem) {
+    return (block_m == 32 || block_m == 64 || block_m == 128 || block_m == 192) &&
+           stages >= 2 && stages <= (reuse_smem ? 5 : 4);
+}
 }  // namespace mega
 
 namespace scatter_pipeline {

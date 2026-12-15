@@ -141,6 +141,21 @@ inline TuningConfig select_tuning(const TuningWorkload& w) {
         .scratch_rows = 16, .warp_schedule = true};
     static constexpr BlockwiseGemm1Tuning paired_compact_experts{
         .work = Gemm1WorkSchedule::DynamicSingleTile, .block_n = 128, .quant_lanes = 32};
+    const auto ep4_prefill = [](int tokens) {
+        TuningCase c{tokens};
+        // GEMM2 reads only valid rows and can reuse its mainloop storage for scatter.
+        auto& g1 = c.gemm1.blockwise;
+        g1.write_padded_rows = false;
+        c.gemm2.blockwise.reuse_smem = true;
+        if (tokens == 1024) {
+            g1.work = Gemm1WorkSchedule::DynamicPanelBatch;
+            g1.quant_lanes = 16;
+            g1.stages = 5;
+            g1.work_batch = 4;
+            c.gemm2.tile = Tile{128, 256, 128, 32, 64, 5};
+        }
+        return c;
+    };
     static const Tile w4a8_m32n256s3{32, 256, 128, 32, 64, 3};
     static const Gemm1Tuning group128_wide_g1{.tile = w4a8_m32n512s3, .pull_ctas = 18};
     static const Gemm1Tuning group128_fused_g1{.tile = w4a8_m32n256s3, .pull_ctas = 18,
@@ -181,6 +196,8 @@ inline TuningConfig select_tuning(const TuningWorkload& w) {
           {128, {{}, {}, {}, {.quant_lanes = 16, .write_padded_rows = false}},
                 scatter(bm128n256s4, {.num_sms = 32, .warp_schedule = true})}},
          false, 128, 39, true},
+        {"mimo_v3_prefill", P::FP8Blockwise, 4, 384, 8, 2048, 5120, "situ",
+         {ep4_prefill(1024), ep4_prefill(2048), ep4_prefill(4096)}, false, 0, 39},
         {"mimo_v3_prefill", P::FP8Blockwise, 8, 384, 8, 2048, 5120, "situ",
          {{1024, {{}, {}, 8}, {Tile{192, 256, 128, 48, 64, 4}}},
           {2048},
