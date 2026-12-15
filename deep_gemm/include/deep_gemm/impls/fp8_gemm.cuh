@@ -28,7 +28,7 @@
 #include <deep_gemm/scheduler/scheduler_cutlass3.cuh>
 #include <deep_gemm/common/utils_cutlass3.cuh>
 #include <deep_gemm/tix/utils.cuh>
-#include <cutlass/gemm/collective/ppu_mma_aiu_multistage_with_scale.hpp>
+#include <deep_gemm/impls/fp8_gemm_mainloop.cuh>
 namespace deep_gemm {
 using namespace cute;
 using cutlass::KernelHardwareInfo;
@@ -104,6 +104,19 @@ public:
   static constexpr uint32_t MinBlocksPerMultiprocessor = 1;
   static constexpr uint32_t NumMmaWarpGroups = 1;
   static constexpr uint32_t N_PREFETCH_CACHELINE = cute::ceil_div(TileScheduler::kNumGroups, 32); // numGroups * sizeof(int) / 128 Byte = cacheline
+
+  // Unroll consecutive K128 iterations only for the two measured O-projection
+  // tiles. Grouped GEMMs and replica weights keep their original schedule.
+  static constexpr int select_fp8_k_loop_unroll() {
+    constexpr bool is_o_projection =
+        TileScheduler::GEMM_TYPE == GemmType::Normal && !kUseReplicaWeights &&
+        TileScheduler::SHAPE_N == 4096 && TileScheduler::SHAPE_K == 32768 &&
+        size<0>(TileShape{}) == 128 && size<2>(TileShape{}) == 128;
+    constexpr bool measured_tile =
+        (size<1>(TileShape{}) == 128 && DispatchPolicy::Stages == 5) ||
+        (size<1>(TileShape{}) == 256 && DispatchPolicy::Stages == 4);
+    return is_o_projection && measured_tile ? 2 : 1;
+  }
 
   // Kernel level shared memory storage
   struct SharedStorage {
@@ -354,7 +367,7 @@ public:
       };
       problem_shape_MNKL = ProblemShape{M, N, K, L};
       auto load_inputs = collective_mainloop.load_init(problem_shape_MNKL, blk_coord_mnkl, update_params);
-      static_assert(cute::tuple_size_v<decltype(load_inputs)> >= 2, "Output of load_init must have at least two elements (A, B)");
+      static_assert(cute::tuple_size_v<decltype(load_inputs)> >= 4, "Expected A, B and their scales");
 
       Tensor gA = get<0>(load_inputs);
       Tensor gB = get<1>(load_inputs);
@@ -371,9 +384,8 @@ public:
       auto k_tile_iter  = cute::make_coord_iterator(shape<2>(gA));
       int  k_tile_count = size<2>(gA);
 
-      // Perform the collective scoped MMA
-      collective_mainloop(
-        update_params,
+      fp8_gemm_mainloop<select_fp8_k_loop_unroll()>(
+        collective_mainloop,
         load_inputs,
         accumulators,
         k_tile_iter, k_tile_count,
