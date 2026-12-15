@@ -139,7 +139,7 @@ void bf16_gemm_nt(const torch::Tensor& a,
     const auto arch_major = device_runtime->get_arch_major();
     if (round_to_bf16) {
         TORCH_CHECK(arch_major == 8 && is_ppu1v5_device() &&
-                    (m == 32 || m == 128) && n == 200704 && k == 4096 &&
+                    (m == 32 || m == 128 || m == 256) && n == 200704 && k == 4096 &&
                     d.scalar_type() == torch::kFloat && !c.has_value() && !configs.has_value() &&
                     reinterpret_cast<uintptr_t>(d.data_ptr()) % 8 == 0,
                     "round_to_bf16 requires the validated M890P MiMo BF16 head with aligned FP32 output");

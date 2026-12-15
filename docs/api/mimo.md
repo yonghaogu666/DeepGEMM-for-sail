@@ -43,7 +43,7 @@ tokens per rank. Predecoded weights retain the generic policy.
   `pack_ihc_tf32_weights` for the packed projection path. Repack on weight
   changes. See the executable examples in the mega IHC tests.
 * `bf16_gemm_nt(..., round_to_bf16=True)` rounds the language-head result
-  to BF16 before writing FP32. It requires M in {32, 128}, N=200704, K=4096,
+  to BF16 before writing FP32. It requires M in {32, 128, 256}, N=200704, K=4096,
   aligned FP32 output, no addend and no custom tile. Ordinary GEMM calls
   retain their original output behavior.
 
