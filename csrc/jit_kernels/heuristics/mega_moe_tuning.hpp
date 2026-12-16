@@ -90,11 +90,12 @@ struct TuningEntry {
     int ranks, experts, topk, hidden, intermediate;
     const char* activation;
     std::initializer_list<TuningCase> cases;
-    // Only the W4A8 profiles use their existing measured token buckets.
-    // Inputs above the final bound fall back to the family selector.
+    // A bucket ends at each measured token count. Keep decode and small
+    // chunks on their existing selector when prefill sets a lower bound.
     bool token_buckets = false;
     int capacity = 0, num_sms = 0;  // Zero matches any workspace or CU count.
     bool push_combine = false;
+    int min_tokens = 0;
 };
 
 inline TuningConfig select_tuning(const TuningWorkload& w) {
@@ -131,6 +132,10 @@ inline TuningConfig select_tuning(const TuningWorkload& w) {
         policy.work_batch = 1;
         return Gemm1Tuning{{}, rows, pulls, policy};
     };
+    constexpr int prefill_min_tokens = 256;
+    // Leave eight rows of headroom before routing skew forces a second BM128 tile.
+    // MiMo V3 has 384 experts and eight routes per token.
+    constexpr auto prefill_bm128_limit = [](int ranks) { return 120 * (384 / ranks) / 8; };
     // One queue ticket shares the input readiness check across adjacent N panels.
     const auto prefill_g1 = [](int panels, Gemm1Tuning tuning = {}) {
         tuning.blockwise.work = Gemm1WorkSchedule::DynamicPanelBatch;
@@ -194,14 +199,17 @@ inline TuningConfig select_tuning(const TuningWorkload& w) {
          false, 128, 39, true},
         {"mimo_v3_prefill", P::FP8Blockwise, 4, 384, 8, 2048, 5120, "situ",
          {{1024, prefill_g1(4, {.blockwise = {.quant_lanes = 16, .stages = 5}}), {bm128n256s5}},
-          {2048, prefill_g1(2)}, {4096, prefill_g1(2)}, {8192, prefill_g1(2)}},
-         false, 0, 39},
+          {prefill_bm128_limit(4), prefill_g1(2)},
+          {2048, prefill_g1(2, {.block_m = 192}), {bm192n256s4}},
+          {4096, prefill_g1(2)}, {8192, prefill_g1(2)}},
+         true, 0, 39, false, prefill_min_tokens},
         {"mimo_v3_prefill", P::FP8Blockwise, 8, 384, 8, 2048, 5120, "situ",
-         {{1024, prefill_g1(2, {.pull_ctas = 8}), {bm192n256s4}},
+         {{prefill_bm128_limit(8), prefill_g1(2, {.pull_ctas = 8})},
+          {1024, prefill_g1(2, {.block_m = 192, .pull_ctas = 8}), {bm192n256s4}},
           {2048, prefill_g1(2)},
           {4096, prefill_g1(4), {bm192n256s3}},
           {8192, prefill_g1(4, {.pull_ctas = 4}), {bm192n256s3}}},
-         false, 8192, 39},
+         true, 8192, 39, false, prefill_min_tokens},
         {"kimi_k3", P::W4A8, 8, 896, 16, 3584, 3072, "situ",
          {{4, {w4a8_g1_decode}, {w4a8_g2_decode}},
           {8, {w4a8_g1_decode}, {w4a8_m16n256s3}},
@@ -366,7 +374,8 @@ inline TuningConfig select_tuning(const TuningWorkload& w) {
             continue;
         // Every rank uses the workspace's protocol, even when local kernel choices differ.
         result.combine.push |= entry.push_combine;
-        if (!result.profile.empty() || w.activation != entry.activation || (entry.num_sms && w.num_sms != entry.num_sms))
+        if (w.tokens < entry.min_tokens || !result.profile.empty() || w.activation != entry.activation ||
+            (entry.num_sms && w.num_sms != entry.num_sms))
             continue;
         for (const auto& c : entry.cases) {
             if (w.tokens == c.tokens || (entry.token_buckets && w.tokens <= c.tokens)) {

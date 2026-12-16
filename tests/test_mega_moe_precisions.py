@@ -62,8 +62,10 @@ CASES = (
     ),
     MegaMoECase(
         "mimo_v3_blockwise", 2048, 5120, 384, 8, 8192,
-        # run_case leaves the last rank empty on the second call. End on the generic path.
-        tokens=(1024, 1024, 2048, 4096, 8192, 1023), activation="situ", worlds=(4, 8),
+        # The second call leaves the last rank empty. Cover bucket boundaries,
+        # then switch back to the generic kernel below the prefill range.
+        tokens=(1024, 1024, 256, 720, 721, 767, 768, 1023, 1025, 1440, 1441, 2048, 4095, 4096, 8192, 255),
+        activation="situ", worlds=(4, 8),
         precision="fp8_blockwise", routing="random", reference_tokens=16,
     ),
     MegaMoECase(
