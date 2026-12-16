@@ -21,10 +21,11 @@ struct Gemm1 {
     static constexpr int kTileN = Builder::BLOCK_N;
     static_assert(kTileN == 128 || kTileN == 256);
     static constexpr bool kBatchPanels = Builder::WORK == mega::Gemm1WorkSchedule::DynamicPanelBatch;
-    // Each panel holds 128 gate and 128 up values. Align rows to one lane's
-    // quantization group for batched panels and to float2 otherwise.
     static constexpr int kPanelN = 256;
-    static constexpr int kActivationRowStride = kPanelN + (kBatchPanels ? 128 / Builder::QUANT_LANES : 2);
+    static constexpr bool kRegisterSiTU = kBatchPanels && Builder::ACTIVATION == GatedActivation::SiTU;
+    // A fused panel stages only the 128 activated values, otherwise stage gate and up.
+    static constexpr int kActivationRowStride =
+        (kRegisterSiTU ? kPanelN / 2 : kPanelN) + (kBatchPanels ? 128 / Builder::QUANT_LANES : 2);
     // Only shrink the final MMA. Scheduling and pool offsets use the full tile.
     static constexpr int kShortM = [] {
         if constexpr (kBatchPanels)
@@ -90,11 +91,46 @@ __device__ __forceinline__ void store_g1_panel(Accum& accum, const Coordinates& 
     }
 }
 
+// Each thread owns both sides of a gate/up pair in a 256-column panel.
+// Keep the fragment loop uniform. Only the quantizer publishes live rows.
+template <int kRows, int kStride, class Accum, class Mma>
+__device__ __forceinline__ void store_situ_panel(const Accum& accum, Mma mma, float* tile,
+        int thread, float beta, float linear_beta) {
+    using namespace cute;
+    constexpr int kHalf = decltype(size<2>(accum))::value / 2;
+    constexpr auto identity = make_identity_tensor(make_shape(Int<kRows>{}, _256{}));
+    constexpr auto ref = Mma{}.get_thread_slice(_0{}).partition_C(identity);
+    static_assert(kHalf > 0 && get<1>(ref(_0{}, _0{}, Int<kHalf>{})) - get<1>(ref(_0{}, _0{}, _0{})) == 128);
+    auto coords = mma.get_thread_slice(thread).partition_C(identity);
+    const auto store = [&](auto has_linear_beta) {
+        using Op = GatedActivationOp<GatedActivation::SiTU, false, decltype(has_linear_beta)::value, bool(DG_MOE_FAST_MATH)>;
+        CUTLASS_PRAGMA_UNROLL
+        for (int n = 0; n < kHalf; ++n) {
+            CUTLASS_PRAGMA_UNROLL
+            for (int m = 0; m < size<1>(accum); ++m) {
+                const auto activate = [&](int i) {
+                    return Op::apply(accum(i, m, n), accum(i, m, n + kHalf), {beta, linear_beta});
+                };
+                CUTLASS_PRAGMA_UNROLL
+                for (int i = 0; i < size<0>(accum); i += 2) {
+                    const auto rc = coords(i, m, n);
+                    auto* dst = tile + get<0>(rc) * kStride + get<1>(rc);
+                    *reinterpret_cast<float2*>(dst) = make_float2(activate(i), activate(i + 1));
+                }
+            }
+        }
+    };
+    if (linear_beta > 0)
+        store(std::true_type{});
+    else
+        store(std::false_type{});
+}
+
 template <int kN, int kNumThreads, int lanes, int kStride,
-          class PrefetchTicket, class Activate>
+          class PrefetchTicket, class LoadPair>
 __device__ __forceinline__ void quantize_g1_shared(float* tile, uint8_t* output, float* scales,
         int pool_rows, int valid_rows, int n_block, int thread,
-        const PrefetchTicket& prefetch_ticket, const Activate& activate) {
+        const PrefetchTicket& prefetch_ticket, const LoadPair& load_pair) {
     using namespace cute;
     __syncthreads();
     prefetch_ticket();
@@ -107,11 +143,7 @@ __device__ __forceinline__ void quantize_g1_shared(float* tile, uint8_t* output,
         float amax = 1e-10f;
         CUTLASS_PRAGMA_UNROLL
         for (int i = 0; i < elements / 2; ++i) {
-            const float2 g = *reinterpret_cast<const float2*>(
-                tile + row * kStride + lane * elements + i * 2);
-            const float2 u = *reinterpret_cast<const float2*>(
-                tile + row * kStride + 128 + lane * elements + i * 2);
-            const float2 activated = make_float2(activate(g.x, u.x), activate(g.y, u.y));
+            const auto activated = load_pair(tile + row * kStride + lane * elements + i * 2);
             values[2 * i] = activated.x;
             values[2 * i + 1] = activated.y;
             amax = fmaxf(amax, fmaxf(fabsf(activated.x), fabsf(activated.y)));
@@ -181,7 +213,10 @@ __device__ __forceinline__ void gemm1_block(
                                shared + col_offset, valid_rows, panel * G::kTileN);
     };
     project(gate, first_panel);
-    if constexpr (panels == 2) {
+    if constexpr (G::kRegisterSiTU) {
+        static_assert(panels == 1 && Activation == GatedActivation::SiTU);
+        store_situ_panel<kComputeM, kStride>(gate, mma, shared, thread, situ_beta, situ_linear_beta);
+    } else if constexpr (panels == 2) {
         // Keep gate in registers while the up projection still owns shared memory.
         auto up = partition_fragment_C(mma, take<0, 2>(Tile{}));
         project(up, first_panel + 1);
@@ -191,27 +226,22 @@ __device__ __forceinline__ void gemm1_block(
         store(gate, first_panel, 0);
     }
     const float limit = kClamp ? __bfloat162float(__float2bfloat16(swiglu_limit)) : -1.0f;
-    // Select the SiTU softcap once per panel, outside the element loop.
-    constexpr bool kPanelSiTU = G::kBatchPanels && Activation == GatedActivation::SiTU;
-    constexpr bool kFastMath = bool(DG_MOE_FAST_MATH);
-    const auto quantize = [&](auto has_linear_beta) {
-        const auto activate = [&](float gate, float up) {
-            if constexpr (kPanelSiTU) {
-                using Op = GatedActivationOp<Activation, false, decltype(has_linear_beta)::value, kFastMath>;
-                return Op::apply(gate, up, {situ_beta, situ_linear_beta});
-            } else {
-                return routed_gated_activation<Activation, kFastMath>(
+    const auto load_pair = [&](const float* ptr) {
+        const auto g = *reinterpret_cast<const float2*>(ptr);
+        if constexpr (G::kRegisterSiTU) {
+            return g;
+        } else {
+            const auto u = *reinterpret_cast<const float2*>(ptr + 128);
+            const auto activate = [&](float gate, float up) {
+                return routed_gated_activation<Activation, bool(DG_MOE_FAST_MATH)>(
                     gate, up, limit, activation_alpha, situ_beta, situ_linear_beta);
-            }
-        };
-        quantize_g1_shared<kN, G::kNumThreads, Builder::QUANT_LANES, kStride>(
-            shared, output, output_scales, pool_rows, valid_rows, n_block, thread,
-            prefetch_ticket, activate);
+            };
+            return make_float2(activate(g.x, u.x), activate(g.y, u.y));
+        }
     };
-    if (kPanelSiTU && situ_linear_beta > 0)
-        quantize(std::true_type{});
-    else
-        quantize(std::false_type{});
+    quantize_g1_shared<kN, G::kNumThreads, Builder::QUANT_LANES, kStride>(
+        shared, output, output_scales, pool_rows, valid_rows, n_block, thread,
+        prefetch_ticket, load_pair);
 }
 
 template <class Builder, uint32_t kRanks, uint32_t kCTAs, uint32_t kExperts,
