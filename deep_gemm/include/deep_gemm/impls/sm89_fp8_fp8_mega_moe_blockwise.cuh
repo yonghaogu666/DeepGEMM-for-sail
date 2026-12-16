@@ -11,7 +11,7 @@ template <int GEMM1_N_, int GEMM1_COMPUTE_M_, int NUM_THREADS_, uint64_t LAYOUT_
           uint64_t LAYOUT_OFF_GEMM2_META_, int PULL_CTAS_, int CLAMP_, int MASTER_EXPERTS_, GatedActivation ACTIVATION_,
           int GEMM2_BLOCK_M_, int NMTPR_, int NUM_CTAS_, int NUM_EXPERTS_, int NUM_RANKS_, int NUM_TOPK_,
           int TOKEN_BYTES_, mega::PullSchedule PULL_, mega::Gemm1WorkSchedule WORK_,
-          int BLOCK_N_, int QUANT_LANES_, int STAGES_, int WORK_BATCH_, bool WRITE_PADDED_ROWS_, uint64_t RoutingBytes_>
+          int BLOCK_N_, int QUANT_LANES_, int STAGES_, int WORK_BATCH_, uint64_t RoutingBytes_>
 struct MegaMoEFp8BlockwiseGemm1Kernel {
     static constexpr uint64_t routing_bytes = RoutingBytes_;
     static constexpr int GEMM1_N = GEMM1_N_, GEMM1_COMPUTE_M = GEMM1_COMPUTE_M_, NUM_THREADS = NUM_THREADS_;
@@ -26,7 +26,6 @@ struct MegaMoEFp8BlockwiseGemm1Kernel {
     static constexpr mega::PullSchedule PULL = PULL_;
     static constexpr mega::Gemm1WorkSchedule WORK = WORK_;
     static constexpr int BLOCK_N = BLOCK_N_, QUANT_LANES = QUANT_LANES_, STAGES = STAGES_, WORK_BATCH = WORK_BATCH_;
-    static constexpr bool WRITE_PADDED_ROWS = WRITE_PADDED_ROWS_;
 
     static_assert(sizeof(layout::SymBuffer<>) == 528, "MegaMoE symmetric buffer ABI changed");
     using G = mega_moe::fp8_blockwise::Gemm1<GEMM1_N, TOKEN_BYTES, GEMM1_COMPUTE_M, MegaMoEFp8BlockwiseGemm1Kernel>;

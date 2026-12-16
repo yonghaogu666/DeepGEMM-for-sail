@@ -138,7 +138,7 @@ public:
 #include <deep_gemm/impls/sm89_fp8_fp8_mega_moe_blockwise.cuh>
 using Builder = deep_gemm::MegaMoEFp8BlockwiseGemm1Kernel<
     {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, deep_gemm::GatedActivation({}), {}, {}, {}, {}, {}, {}, {},
-    deep_gemm::mega::PullSchedule({}), deep_gemm::mega::Gemm1WorkSchedule({}), {}, {}, {}, {}, {}, {}>;
+    deep_gemm::mega::PullSchedule({}), deep_gemm::mega::Gemm1WorkSchedule({}), {}, {}, {}, {}, {}>;
 static_assert(Builder::shared_memory_bytes() == {}, "MegaMoE shared storage size differs from host");
 static void __instantiate_kernel() {{
     auto ptr = reinterpret_cast<void*>(&deep_gemm::sm89_fp8_blockwise_mega_moe_l1<Builder>);
@@ -150,7 +150,7 @@ static void __instantiate_kernel() {{
                     c.master_experts, int(c.activation), c.metadata.block_m, dispatch.nmtpr, c.num_ctas, dispatch.num_experts,
                     dispatch.num_ranks, dispatch.num_topk, dispatch.token_bytes,
                     int(policy.pull), int(policy.work), tile.block_n, policy.quant_lanes, tile.num_stages,
-                    policy.work_batch, policy.write_padded_rows, args.routing_bytes, args.launch_args.smem_size);
+                    policy.work_batch, args.routing_bytes, args.launch_args.smem_size);
             } else {
                 return fmt::format(R"(
 #define DG_MOE_FAST_MATH {}

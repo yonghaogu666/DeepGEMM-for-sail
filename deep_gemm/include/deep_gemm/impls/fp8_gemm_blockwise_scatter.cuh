@@ -241,8 +241,7 @@ struct Gemm2Scatter {
     static constexpr int kNumThreads = cute::size(typename Mainloop::TiledMma{});
     using Epilogue = BlockwiseScatterEpilogue<
         NativeEpilogue, typename Mainloop::SharedStorage,
-        mega_moe::detail::Bf16MoeScatter<>, Tile, kNumThreads,
-        (ScratchRows > 0 ? ScratchRows : BlockM), N, ReuseScatterSmem>;
+        mega_moe::detail::Bf16MoeScatter<>, Tile, kNumThreads, ScratchRows, N, ReuseScatterSmem>;
     using Scheduler = ValidRowsPoolScheduler<N, K, BlockM, BlockN, Groups, Ranks, WarpSchedule>;
     using Kernel = CompletedScatterKernel<DeepGemmUniversal<
         Shape<int, int, int, int>, Mainloop, Epilogue, Scheduler, false, false, true>>;

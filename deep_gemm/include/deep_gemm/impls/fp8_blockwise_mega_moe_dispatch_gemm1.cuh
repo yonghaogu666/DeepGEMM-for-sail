@@ -26,7 +26,7 @@ struct Gemm1 {
     static constexpr int kPanelN = 256;
     static constexpr int kActivationRowStride = kPanelN + (kBatchPanels ? 128 / Builder::QUANT_LANES : 2);
     static constexpr int kShortM = kBatchPanels ? 96 :
-        (kComputeM == 64 && !Builder::WRITE_PADDED_ROWS ? 32 : kComputeM);
+        (kComputeM == 64 ? 32 : kComputeM);
 
     using TileShape = cute::Shape<cute::Int<kComputeM>, cute::Int<kTileN>, cute::_128>;
     // BM96 uses a 2 x 8 warp layout so it can share a 512-thread CTA with BM128.
@@ -87,11 +87,11 @@ __device__ __forceinline__ void store_g1_panel(Accum& accum, const Coordinates& 
 }
 
 template <int kN, int kNumThreads, bool kClamp, GatedActivation Activation,
-          bool kWritePaddedRows, int lanes, int kStride, class PrefetchTicket>
+          int lanes, int kStride, class PrefetchTicket>
 __device__ __forceinline__ void quantize_g1_shared(float* tile, uint8_t* output, float* scales,
         int pool_rows, int valid_rows, int n_block, int thread, float swiglu_limit,
         float activation_alpha, float situ_beta, float situ_linear_beta,
-        int writable_rows, const PrefetchTicket& prefetch_ticket) {
+        const PrefetchTicket& prefetch_ticket) {
     using namespace cute;
     __syncthreads();
     prefetch_ticket();
@@ -99,29 +99,28 @@ __device__ __forceinline__ void quantize_g1_shared(float* tile, uint8_t* output,
     constexpr int elements = 128 / lanes;
     using PackedOutput = std::conditional_t<lanes == 8, uint4, std::conditional_t<lanes == 16, uint2, uint32_t>>;
     const int lane = thread % lanes;
-    const int rows_to_write = kWritePaddedRows ? writable_rows : valid_rows;
-    for (int row = thread / lanes; row < rows_to_write; row += kNumThreads / lanes) {
+    for (int row = thread / lanes; row < valid_rows; row += kNumThreads / lanes) {
         float values[elements];
         float amax = 1e-10f;
         CUTLASS_PRAGMA_UNROLL
         for (int i = 0; i < elements / 2; ++i) {
-            float2 activated = make_float2(0.0f, 0.0f);
-            if (!kWritePaddedRows || row < valid_rows) {
-                float2 g = *reinterpret_cast<const float2*>(
-                    tile + row * kStride + lane * elements + i * 2);
-                float2 u = *reinterpret_cast<const float2*>(
-                    tile + row * kStride + 128 + lane * elements + i * 2);
-                activated = make_float2(
-                    routed_gated_activation<Activation, bool(DG_MOE_FAST_MATH)>(
-                        g.x, u.x, kClamp ? swiglu_limit : -1.0f, activation_alpha, situ_beta, situ_linear_beta),
-                    routed_gated_activation<Activation, bool(DG_MOE_FAST_MATH)>(
-                        g.y, u.y, kClamp ? swiglu_limit : -1.0f, activation_alpha, situ_beta, situ_linear_beta));
-            }
+            const float2 g = *reinterpret_cast<const float2*>(
+                tile + row * kStride + lane * elements + i * 2);
+            const float2 u = *reinterpret_cast<const float2*>(
+                tile + row * kStride + 128 + lane * elements + i * 2);
+            const float2 activated = make_float2(
+                routed_gated_activation<Activation, bool(DG_MOE_FAST_MATH)>(
+                    g.x, u.x, kClamp ? swiglu_limit : -1.0f, activation_alpha, situ_beta, situ_linear_beta),
+                routed_gated_activation<Activation, bool(DG_MOE_FAST_MATH)>(
+                    g.y, u.y, kClamp ? swiglu_limit : -1.0f, activation_alpha, situ_beta, situ_linear_beta));
             values[2 * i] = activated.x;
             values[2 * i + 1] = activated.y;
             amax = fmaxf(amax, fmaxf(fabsf(activated.x), fabsf(activated.y)));
         }
-        amax = epilogue::quant::warp_amax<lanes>(amax);
+        // Other rows in the tail warp may be inactive. Restrict the shuffle to this row.
+        constexpr unsigned group_mask = 0xffffffffu >> (32 - lanes);
+        const unsigned row_mask = group_mask << ((thread % 32) / lanes * lanes);
+        amax = epilogue::quant::warp_amax<lanes>(amax, row_mask);
         const auto quant_scale = epilogue::quant::fp8_block_scale<bool(DG_MOE_FAST_MATH)>(amax);
         if (lane == 0)
             scales[int64_t(n_block) * pool_rows + row] = quant_scale.scale;
@@ -142,7 +141,7 @@ __device__ __forceinline__ void gemm1_block(
         const uint8_t* a, const float* sa, const uint8_t* b, const float* sb,
         uint8_t* output, float* output_scales, int pool_rows, int valid_rows, int n_block,
         int thread, char* smem, float swiglu_limit, float activation_alpha, float situ_beta,
-        float situ_linear_beta, int writable_rows, const PrefetchTicket& prefetch_ticket) {
+        float situ_linear_beta, const PrefetchTicket& prefetch_ticket) {
     using namespace cute;
     using G = Gemm1<kN, kK, kComputeM, Builder>;
     using Mainloop = typename G::CollectiveMainloop;
@@ -194,10 +193,10 @@ __device__ __forceinline__ void gemm1_block(
     }
     if constexpr (kClamp)
         swiglu_limit = __bfloat162float(__float2bfloat16(swiglu_limit));
-    quantize_g1_shared<kN, G::kNumThreads, kClamp, Activation, Builder::WRITE_PADDED_ROWS,
+    quantize_g1_shared<kN, G::kNumThreads, kClamp, Activation,
                        Builder::QUANT_LANES, kStride>(
         shared, output, output_scales, pool_rows, valid_rows, n_block, thread,
-        swiglu_limit, activation_alpha, situ_beta, situ_linear_beta, writable_rows, prefetch_ticket);
+        swiglu_limit, activation_alpha, situ_beta, situ_linear_beta, prefetch_ticket);
 }
 
 template <class Builder, uint32_t kRanks, uint32_t kCTAs, uint32_t kExperts,
@@ -225,7 +224,7 @@ CUTLASS_DEVICE void dispatch_gemm1_kernel_device(
     constexpr uint32_t kNBlocks = kN / kBlockN;
     static_assert(kWorkBatch > 0);
     static_assert(!kBatchPanels ||
-                  (kComputeM == kBlockM && Builder::BLOCK_N == kBlockN && !Builder::WRITE_PADDED_ROWS &&
+                  (kComputeM == kBlockM && Builder::BLOCK_N == kBlockN &&
                    kWorkBatch > 1 && kNBlocks % kWorkBatch == 0),
                   "Batched N panels must share one unpadded M tile per queue ticket");
     constexpr bool kCompactDecode = Builder::PULL == mega::PullSchedule::Compact;
@@ -462,7 +461,6 @@ CUTLASS_DEVICE void dispatch_gemm1_kernel_device(
         #pragma clang loop licm(disable)
         while (select_work()) {
             const uint32_t expert = scheduler.curr_group_idx, rows = scheduler.curr_group_m;
-            const uint32_t dispatch_blocks = math::ceil_div(rows, kBlockM);
             const uint32_t local_begin = m * kComputeM;
             const uint32_t valid = mega_moe::detail::umin(kComputeM, rows - local_begin);
             const uint32_t base = scheduler.curr_cumsum_m + local_begin;
@@ -480,8 +478,6 @@ CUTLASS_DEVICE void dispatch_gemm1_kernel_device(
                     scale_base = s1_replicas;
                 }
             }
-            const uint32_t writable = local_begin + kComputeM >= rows
-                ? dispatch_blocks * kBlockM - local_begin : kComputeM;
             auto* tile_output = output + uint64_t(base) * (kN / 2);
             const auto run_compute = [&](auto compute_m) {
                 gemm1_block<kN, kHidden, kClamp, Activation, decltype(compute_m)::value, Builder>(
@@ -490,7 +486,7 @@ CUTLASS_DEVICE void dispatch_gemm1_kernel_device(
                     scale_base + uint64_t(weight_expert) * (kN / 128) * kScales,
                     tile_output, output_scales + base,
                     ws.num_max_pool_tokens, valid, n, thread, reinterpret_cast<char*>(smem),
-                    swiglu_limit, activation_alpha, situ_beta, situ_linear_beta, writable, prefetch_ticket);
+                    swiglu_limit, activation_alpha, situ_beta, situ_linear_beta, prefetch_ticket);
             };
             // Keep the landing layout and queue unchanged. A short tile must
             // use the same CTA and fit in the scheduled tile's shared memory.

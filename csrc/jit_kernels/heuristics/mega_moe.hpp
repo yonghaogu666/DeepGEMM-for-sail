@@ -567,29 +567,25 @@ inline ScatterConfig fp8_blockwise_scatter_config(int n, int k, int groups, int 
         c.block_n = t[1];
         c.num_stages = t[5];
     }
-    c.reuse_smem = tuning.blockwise.reuse_smem;
-    TORCH_CHECK(valid_blockwise_scatter_tile(c.block_m, c.num_stages, c.reuse_smem),
-                "unsupported blockwise GEMM2 block_m or stage count");
     c.block_k = 128;
     c.warp_m = blockwise_scatter_warp_m(c.block_m);
     c.warp_n = c.block_n / 4;
-    c.num_threads = threads(c.block_m, c.block_n, c.warp_m, c.warp_n);
-    // Scatter can reuse the mainloop arena after its last read. Otherwise
-    // reserve a separate 128-byte-aligned BF16 tile.
-    const int prefix = std::get<0>(deep_gemm_fp8_common::get_smem_config(
-        c.num_stages, k, c.block_m, c.block_n, c.block_k));
-    const auto smem_size = [&](int rows) {
-        const int mainloop = ceil_div(prefix, 128) * 128;
-        const int scatter = ceil_div(rows * c.block_n * 2, 128) * 128;
-        return c.reuse_smem ? std::max(mainloop, scatter) : mainloop + scatter;
-    };
-    constexpr int smem_capacity = 256 * 1024;
     c.warp_schedule = tuning.blockwise.warp_schedule;
-    c.scratch_rows = tuning.blockwise.scratch_rows;
-    if (!c.scratch_rows && smem_size(c.block_m) > smem_capacity)
-        c.scratch_rows = 32;
-    c.smem_size = smem_size(c.scratch_rows ? c.scratch_rows : c.block_m);
+    c.scratch_rows = tuning.blockwise.scratch_rows.value_or(c.block_m);
+
+    // Prefer disjoint storage to avoid a barrier. If a full BF16 tile would not
+    // fit, reuse the mainloop storage instead of scattering in smaller chunks.
+    constexpr int smem_capacity = 256 * 1024;
+    const int mainloop_bytes = std::get<0>(deep_gemm_fp8_common::get_smem_config(
+        c.num_stages, k, c.block_m, c.block_n, c.block_k));
+    const int scatter_bytes = c.scratch_rows * c.block_n * sizeof(uint16_t);
+    const int separate_bytes = mainloop_bytes + scatter_bytes;
+    c.reuse_smem = tuning.blockwise.force_reuse_smem || separate_bytes > smem_capacity;
+    c.smem_size = c.reuse_smem ? std::max(mainloop_bytes, scatter_bytes) : separate_bytes;
+    TORCH_CHECK(valid_blockwise_scatter_tile(c.block_m, c.num_stages, c.reuse_smem),
+                "unsupported blockwise GEMM2 block_m or stage count");
     TORCH_CHECK(c.smem_size <= smem_capacity, "FP8 blockwise scatter exceeds shared-memory capacity");
+    c.num_threads = threads(c.block_m, c.block_n, c.warp_m, c.warp_n);
     return c;
 }
 
