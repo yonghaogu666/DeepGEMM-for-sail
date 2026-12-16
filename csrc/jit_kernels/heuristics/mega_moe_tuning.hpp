@@ -131,6 +131,12 @@ inline TuningConfig select_tuning(const TuningWorkload& w) {
         policy.work_batch = 1;
         return Gemm1Tuning{{}, rows, pulls, policy};
     };
+    // One queue ticket shares the input readiness check across adjacent N panels.
+    const auto prefill_g1 = [](int panels, Gemm1Tuning tuning = {}) {
+        tuning.blockwise.work = Gemm1WorkSchedule::DynamicPanelBatch;
+        tuning.blockwise.work_batch = panels;
+        return tuning;
+    };
     const auto scatter = [](Tile tile, BlockwiseScatterTuning policy) {
         return Gemm2Tuning{tile, {}, false, policy};
     };
@@ -138,13 +144,14 @@ inline TuningConfig select_tuning(const TuningWorkload& w) {
     static constexpr Tile bm32n256s4{32, 256, 128, 16, 64, 4};
     static constexpr Tile bm64n128s3{64, 128, 128, 32, 32, 3};
     static constexpr Tile bm128n256s4{128, 256, 128, 32, 64, 4};
+    static constexpr Tile bm128n256s5{128, 256, 128, 32, 64, 5};
+    static constexpr Tile bm192n256s3{192, 256, 128, 48, 64, 3};
+    static constexpr Tile bm192n256s4{192, 256, 128, 48, 64, 4};
     static constexpr BlockwiseScatterTuning warp_schedule{.warp_schedule = true};
     static constexpr BlockwiseScatterTuning warp_schedule16{
         .scratch_rows = 16, .warp_schedule = true};
     static constexpr BlockwiseGemm1Tuning paired_compact_experts{
         .work = Gemm1WorkSchedule::DynamicSingleTile, .block_n = 128, .quant_lanes = 32};
-    static constexpr BlockwiseGemm1Tuning ep4_prefill_1k{
-        .work = Gemm1WorkSchedule::DynamicPanelBatch, .quant_lanes = 16, .stages = 5, .work_batch = 4};
     static const Tile w4a8_m32n256s3{32, 256, 128, 32, 64, 3};
     static const Gemm1Tuning group128_wide_g1{.tile = w4a8_m32n512s3, .pull_ctas = 18};
     static const Gemm1Tuning group128_fused_g1{.tile = w4a8_m32n256s3, .pull_ctas = 18,
@@ -186,13 +193,14 @@ inline TuningConfig select_tuning(const TuningWorkload& w) {
                 scatter(bm128n256s4, {.num_sms = 32, .warp_schedule = true})}},
          false, 128, 39, true},
         {"mimo_v3_prefill", P::FP8Blockwise, 4, 384, 8, 2048, 5120, "situ",
-         {{1024, {.blockwise = ep4_prefill_1k}, {Tile{128, 256, 128, 32, 64, 5}}},
-          {2048}, {4096}}, false, 0, 39},
+         {{1024, prefill_g1(4, {.blockwise = {.quant_lanes = 16, .stages = 5}}), {bm128n256s5}},
+          {2048, prefill_g1(2)}, {4096, prefill_g1(2)}, {8192, prefill_g1(2)}},
+         false, 0, 39},
         {"mimo_v3_prefill", P::FP8Blockwise, 8, 384, 8, 2048, 5120, "situ",
-         {{1024, {{}, {}, 8}, {Tile{192, 256, 128, 48, 64, 4}}},
-          {2048},
-          {4096, {}, {Tile{192, 256, 128, 48, 64, 3}}},
-          {8192, {{}, {}, 4}, {Tile{192, 256, 128, 48, 64, 3}}}},
+         {{1024, prefill_g1(2, {.pull_ctas = 8}), {bm192n256s4}},
+          {2048, prefill_g1(2)},
+          {4096, prefill_g1(4), {bm192n256s3}},
+          {8192, prefill_g1(4, {.pull_ctas = 4}), {bm192n256s3}}},
          false, 8192, 39},
         {"kimi_k3", P::W4A8, 8, 896, 16, 3584, 3072, "situ",
          {{4, {w4a8_g1_decode}, {w4a8_g2_decode}},

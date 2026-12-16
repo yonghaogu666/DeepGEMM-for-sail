@@ -63,7 +63,7 @@ CASES = (
     MegaMoECase(
         "mimo_v3_blockwise", 2048, 5120, 384, 8, 8192,
         # run_case leaves the last rank empty on the second call. End on the generic path.
-        tokens=(1024, 1024, 2048, 4096, 1023), activation="situ", worlds=(4,),
+        tokens=(1024, 1024, 2048, 4096, 8192, 1023), activation="situ", worlds=(4, 8),
         precision="fp8_blockwise", routing="random", reference_tokens=16,
     ),
     MegaMoECase(

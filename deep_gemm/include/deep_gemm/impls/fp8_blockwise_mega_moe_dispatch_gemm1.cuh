@@ -25,8 +25,12 @@ struct Gemm1 {
     // quantization group for batched panels and to float2 otherwise.
     static constexpr int kPanelN = 256;
     static constexpr int kActivationRowStride = kPanelN + (kBatchPanels ? 128 / Builder::QUANT_LANES : 2);
-    static constexpr int kShortM = kBatchPanels ? 96 :
-        (kComputeM == 64 ? 32 : kComputeM);
+    // Only shrink the final MMA. Scheduling and pool offsets use the full tile.
+    static constexpr int kShortM = [] {
+        if constexpr (kBatchPanels)
+            return kComputeM == 192 ? 128 : 96;
+        return kComputeM == 64 ? 32 : kComputeM;
+    }();
 
     using TileShape = cute::Shape<cute::Int<kComputeM>, cute::Int<kTileN>, cute::_128>;
     // BM96 uses a 2 x 8 warp layout so it can share a 512-thread CTA with BM128.
@@ -86,12 +90,11 @@ __device__ __forceinline__ void store_g1_panel(Accum& accum, const Coordinates& 
     }
 }
 
-template <int kN, int kNumThreads, bool kClamp, GatedActivation Activation,
-          int lanes, int kStride, class PrefetchTicket>
+template <int kN, int kNumThreads, int lanes, int kStride,
+          class PrefetchTicket, class Activate>
 __device__ __forceinline__ void quantize_g1_shared(float* tile, uint8_t* output, float* scales,
-        int pool_rows, int valid_rows, int n_block, int thread, float swiglu_limit,
-        float activation_alpha, float situ_beta, float situ_linear_beta,
-        const PrefetchTicket& prefetch_ticket) {
+        int pool_rows, int valid_rows, int n_block, int thread,
+        const PrefetchTicket& prefetch_ticket, const Activate& activate) {
     using namespace cute;
     __syncthreads();
     prefetch_ticket();
@@ -108,11 +111,7 @@ __device__ __forceinline__ void quantize_g1_shared(float* tile, uint8_t* output,
                 tile + row * kStride + lane * elements + i * 2);
             const float2 u = *reinterpret_cast<const float2*>(
                 tile + row * kStride + 128 + lane * elements + i * 2);
-            const float2 activated = make_float2(
-                routed_gated_activation<Activation, bool(DG_MOE_FAST_MATH)>(
-                    g.x, u.x, kClamp ? swiglu_limit : -1.0f, activation_alpha, situ_beta, situ_linear_beta),
-                routed_gated_activation<Activation, bool(DG_MOE_FAST_MATH)>(
-                    g.y, u.y, kClamp ? swiglu_limit : -1.0f, activation_alpha, situ_beta, situ_linear_beta));
+            const float2 activated = make_float2(activate(g.x, u.x), activate(g.y, u.y));
             values[2 * i] = activated.x;
             values[2 * i + 1] = activated.y;
             amax = fmaxf(amax, fmaxf(fabsf(activated.x), fabsf(activated.y)));
@@ -191,12 +190,28 @@ __device__ __forceinline__ void gemm1_block(
     } else {
         store(gate, first_panel, 0);
     }
-    if constexpr (kClamp)
-        swiglu_limit = __bfloat162float(__float2bfloat16(swiglu_limit));
-    quantize_g1_shared<kN, G::kNumThreads, kClamp, Activation,
-                       Builder::QUANT_LANES, kStride>(
-        shared, output, output_scales, pool_rows, valid_rows, n_block, thread,
-        swiglu_limit, activation_alpha, situ_beta, situ_linear_beta, prefetch_ticket);
+    const float limit = kClamp ? __bfloat162float(__float2bfloat16(swiglu_limit)) : -1.0f;
+    // Select the SiTU softcap once per panel, outside the element loop.
+    constexpr bool kPanelSiTU = G::kBatchPanels && Activation == GatedActivation::SiTU;
+    constexpr bool kFastMath = bool(DG_MOE_FAST_MATH);
+    const auto quantize = [&](auto has_linear_beta) {
+        const auto activate = [&](float gate, float up) {
+            if constexpr (kPanelSiTU) {
+                using Op = GatedActivationOp<Activation, false, decltype(has_linear_beta)::value, kFastMath>;
+                return Op::apply(gate, up, {situ_beta, situ_linear_beta});
+            } else {
+                return routed_gated_activation<Activation, kFastMath>(
+                    gate, up, limit, activation_alpha, situ_beta, situ_linear_beta);
+            }
+        };
+        quantize_g1_shared<kN, G::kNumThreads, Builder::QUANT_LANES, kStride>(
+            shared, output, output_scales, pool_rows, valid_rows, n_block, thread,
+            prefetch_ticket, activate);
+    };
+    if (kPanelSiTU && situ_linear_beta > 0)
+        quantize(std::true_type{});
+    else
+        quantize(std::false_type{});
 }
 
 template <class Builder, uint32_t kRanks, uint32_t kCTAs, uint32_t kExperts,
@@ -224,7 +239,7 @@ CUTLASS_DEVICE void dispatch_gemm1_kernel_device(
     constexpr uint32_t kNBlocks = kN / kBlockN;
     static_assert(kWorkBatch > 0);
     static_assert(!kBatchPanels ||
-                  (kComputeM == kBlockM && Builder::BLOCK_N == kBlockN &&
+                  ((kComputeM == kBlockM || kComputeM == 192) && Builder::BLOCK_N == kBlockN &&
                    kWorkBatch > 1 && kNBlocks % kWorkBatch == 0),
                   "Batched N panels must share one unpadded M tile per queue ticket");
     constexpr bool kCompactDecode = Builder::PULL == mega::PullSchedule::Compact;
@@ -267,9 +282,11 @@ CUTLASS_DEVICE void dispatch_gemm1_kernel_device(
         const auto rows = blocks.rows[0];
         striped = __all_sync(0xffffffffu, lane >= kEpr || (rows <= kComputeM && (kCompactDecode || rows > 0)));
     }
-    constexpr bool kCompactExperts = kBatchPanels || Builder::WORK == mega::Gemm1WorkSchedule::DynamicSingleTile;
-    bool single_tile = true;
-    if constexpr (kCompactExperts) {
+    // BM192 can span two 128-row landing blocks, so it must use row counts.
+    constexpr bool kCanIndexByBlock = kComputeM <= kBlockM &&
+        (kBatchPanels || Builder::WORK == mega::Gemm1WorkSchedule::DynamicSingleTile);
+    bool single_tile = kCanIndexByBlock;
+    if constexpr (kCanIndexByBlock) {
         CUTLASS_PRAGMA_UNROLL
         for (uint32_t i = 0; i < decltype(blocks)::kChunks; ++i)
             single_tile &= __all_sync(0xffffffffu, blocks.rows[i] <= kComputeM);
@@ -404,13 +421,13 @@ CUTLASS_DEVICE void dispatch_gemm1_kernel_device(
         // Only the first panel of a ticket needs an expert lookup and an arrival wait.
         const auto reuse_input = [&] { return kBatchPanels && work % kWorkBatch != 0; };
         const auto select_work = [&] {
-            if constexpr (kBatchPanels) {
-                if (reuse_input()) {
-                    ++n;
-                    return true;
-                }
-                // With no empty or multi-tile experts, pool index equals expert ID.
-                if (single_tile && total_blocks == kEpr) {
+            if (reuse_input()) {
+                ++n;
+                return true;
+            }
+            if (single_tile) {
+                // With one block per expert and no empty experts, block ID equals expert ID.
+                if (kBatchPanels && total_blocks == kEpr) {
                     if (work >= kEpr * kNBlocks)
                         return false;
                     const uint32_t expert = work / kNBlocks;
@@ -421,11 +438,7 @@ CUTLASS_DEVICE void dispatch_gemm1_kernel_device(
                     n = work % kNBlocks;
                     return true;
                 }
-            }
-            if constexpr (kCompactExperts) {
-                // With one compute tile per live expert the landing-block index is exact.
-                if (single_tile)
-                    return scheduler.select_work<kComputeM, kNBlocks>(work, m, n, blocks);
+                return scheduler.select_work<kComputeM, kNBlocks>(work, m, n, blocks);
             }
             if constexpr (kInterleaveExperts) {
                 if (striped) {
