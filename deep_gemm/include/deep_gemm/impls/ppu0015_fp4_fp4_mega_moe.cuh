@@ -144,7 +144,8 @@ struct MegaMoEMxfp4Kernel {
                 if constexpr (!DG_MEGAMOE_SPLIT_SYNC)
                     publish_stage1_routes<Scheduler, MaxThreadsPerBlock, SharedStorageSize, Routes, true>(
                         scheduler_params, smem_buf, generation, capacity);
-                prepare_expert_layout_and_reshape_sfa<Scheduler, BM, MaxThreadsPerBlock>(
+                prepare_expert_layout_and_reshape_sfa<Scheduler, BM, MaxThreadsPerBlock,
+                    kRegisterActivation && Ranks == 64>(
                     scheduler_params, signals, smem_buf, generation, capacity);
 
                 // Copy CTAs join the GEMM1 queue after finishing their own blocks.

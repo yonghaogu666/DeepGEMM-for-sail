@@ -46,7 +46,7 @@ struct Stage1RouteLayout {
 };
 
 // The owner builds rank prefixes and expert layouts for copy and compute.
-template <class Scheduler, uint32_t NumThreads>
+template <class Scheduler, uint32_t NumThreads, bool PreferRowWave = false>
 __device__ __forceinline__ void prepare_stage1_metadata(
     const typename Scheduler::Arguments& sched, layout::MegaMoESignals* signals,
     const typename Stage1RouteLayout<Scheduler>::Buffers& buffers,
@@ -160,9 +160,11 @@ __device__ __forceinline__ void prepare_stage1_metadata(
                 max_rows = max(max_rows, __shfl_down_sync(0xffffffffu, max_rows, delta));
         }
         if (lane == 0) {
-            // Share rows only when a K partition exceeds twice the ideal work per CTA.
+            // Split long K partitions or distribute whole rows in one compute wave.
             share_rows = ReshapeSfa && multiple_m_blocks &&
                 uint64_t(max_rows) * num_compute_ctas > uint64_t(2) * kSfaPartitions * row_prefix;
+            if constexpr (ReshapeSfa && PreferRowWave)
+                share_rows |= row_prefix > NumLocalExperts * BlockM && block_prefix <= num_compute_ctas;
             copy_grouped_layout[0] = block_prefix;
             if constexpr (ReshapeSfa) copy_grouped_layout[2] = share_rows;
         }
@@ -415,7 +417,7 @@ __device__ __forceinline__ void publish_stage1_routes(
 }
 
 template <bool Int8, int Hidden, int Intermediate, int BlockM, int Groups, int Ranks,
-          int TopK, int Threads, int SharedBytes, Stage1RoutePolicy Routes>
+          int TopK, int Threads, int SharedBytes, Stage1RoutePolicy Routes, bool PreferRowWave = false>
 struct MegaMoEDispatchPrepare {
     using Arguments = sched::MegaMoESchedulerArgumentsT<std::conditional_t<Int8, float, uint16_t>>;
     static constexpr int kNumRanks = Ranks, kNumGroups = Groups;
@@ -438,7 +440,7 @@ struct MegaMoEDispatchPrepare {
         if (*last) {
             const layout::MegaMoEBufferLayout<Int8> buffers(
                 Ranks, Ranks * Groups, capacity, TopK, Hidden, Intermediate, sched.staging);
-            prepare_stage1_metadata<MegaMoEDispatchPrepare, Threads>(
+            prepare_stage1_metadata<MegaMoEDispatchPrepare, Threads, PreferRowWave>(
                 sched, signals, buffers, smem, generation, capacity, num_compute_ctas);
         }
     }

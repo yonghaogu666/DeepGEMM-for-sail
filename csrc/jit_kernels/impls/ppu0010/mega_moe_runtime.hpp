@@ -137,12 +137,13 @@ public:
         LaunchArgs launch_args;
         SchedulerArguments scheduler;
         uint32_t num_compute_ctas;
+        bool prefer_row_wave = false;
     };
 
     static std::string generate_impl(const Args& a) {
         return fmt::format(R"(
 #include <deep_gemm/impls/mega_moe_dispatch.cuh>
-using Kernel = deep_gemm::MegaMoEDispatchPrepare<{},{},{},{},{},{},{},{},{},static_cast<deep_gemm::Stage1RoutePolicy>({})>;
+using Kernel = deep_gemm::MegaMoEDispatchPrepare<{},{},{},{},{},{},{},{},{},static_cast<deep_gemm::Stage1RoutePolicy>({}),{}>;
 static_assert(sizeof(Kernel::Arguments) == {});
 extern "C" __global__ __launch_bounds__({}) void ppu0010_mega_moe_dispatch_sync(
         Kernel::Arguments scheduler, uint32_t num_compute_ctas) {{
@@ -150,7 +151,7 @@ extern "C" __global__ __launch_bounds__({}) void ppu0010_mega_moe_dispatch_sync(
     Kernel::run(scheduler, smem, num_compute_ctas);
 }}
 )", Int8, a.hidden, a.intermediate, a.block_m, a.groups, a.ranks, a.topk,
-            a.launch_args.block_dim.x, a.launch_args.smem_size, static_cast<int>(a.routes),
+            a.launch_args.block_dim.x, a.launch_args.smem_size, static_cast<int>(a.routes), a.prefer_row_wave,
             sizeof(a.scheduler), a.launch_args.block_dim.x);
     }
 

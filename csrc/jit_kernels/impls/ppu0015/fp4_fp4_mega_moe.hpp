@@ -159,7 +159,7 @@ static void launch_gemm(typename Runtime::Args& args, int expected_m) {
             launch_dispatch_prepare<false>({
                 info.k * 2, info.n / 2, info.block_m, info.num_groups, Runtime::kRanks,
                 info.topk, info.routes, args.launch_args, args.scheduler,
-                args.launch_args.grid_dim.x - info.copy_blocks});
+                args.launch_args.grid_dim.x - info.copy_blocks, args.register_pipeline && Runtime::kRanks == 64});
     }
     const MegaMoEGemmProfile profile{
         "fp4", info.num_groups, cute::get<0>(args.mainloop.problem_shape), info.n, info.k, expected_m,

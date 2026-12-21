@@ -320,6 +320,8 @@ static bool use_fp4_register_pipeline(int ranks, int groups, int masters, int to
         return masters * ranks == 384 && int64_t(tokens) * topk >= 64 * masters && tokens <= 32768;
     if (groups != masters)
         return false;
+    if (ranks == 64)
+        return groups * ranks == 384 && tokens >= 128 && tokens <= 1024;
     // EP32 can include redundant experts packed with the local weights.
     const int64_t rows = int64_t(tokens) * topk / groups;
     return ranks == 32 && rows >= kMinRegisterRows && rows <= 2 * kMaxRegisterBlockM;
@@ -345,7 +347,7 @@ static CopyTile select_register_tile(int rows, bool prefill) {
 }
 
 static MegaMoEConfig get_register_pipeline_config(
-    int num_ranks, int num_experts_per_rank,
+    int num_ranks, int num_experts_per_rank, int num_max_tokens_per_rank,
     int hidden, int intermediate_hidden, int expected_m, int num_sms, bool has_replicas) {
     const int n = intermediate_hidden * 2, k = hidden / 2;
     // expected_expert_rows includes one extra row for the generic selector.
@@ -370,6 +372,10 @@ static MegaMoEConfig get_register_pipeline_config(
                              copy_blocks, ktpf, replica_prefill || short_decode};
     DG_HOST_ASSERT(smem <= deep_gemm_fp4_common::kPpuSmemCapacity &&
                    fused_tile_fits(l1, num_ranks, num_experts_per_rank));
+
+    if (num_ranks == 64)
+        return {l1, get_l2_config(num_ranks * num_max_tokens_per_rank, expected_m, hidden,
+                                  intermediate_hidden / 2, num_experts_per_rank, num_sms)};
 
     constexpr int block_m = scatter_pipeline::kBlockM;
     // Prefill overlaps writeback but keeps the default scale layout and M ordering.
@@ -405,7 +411,7 @@ static const MegaMoEConfig& get_mega_moe_config(
         return found->second;
 
     if (register_pipeline) {
-        auto config = get_register_pipeline_config(num_ranks, num_experts_per_rank,
+        auto config = get_register_pipeline_config(num_ranks, num_experts_per_rank, num_max_tokens_per_rank,
                                                    hidden, intermediate_hidden, expected_m, num_sms, has_replicas);
         return cache.emplace(std::move(key), config).first->second;
     }

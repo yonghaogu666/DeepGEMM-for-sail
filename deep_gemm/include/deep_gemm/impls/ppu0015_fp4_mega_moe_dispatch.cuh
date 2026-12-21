@@ -115,7 +115,7 @@ __device__ __forceinline__ void reshape_sfa(
     });
 }
 
-template <class TileScheduler, uint32_t BlockM, uint32_t NumThreads>
+template <class TileScheduler, uint32_t BlockM, uint32_t NumThreads, bool PreferRowWave = false>
 __device__ __forceinline__ void prepare_expert_layout_and_reshape_sfa(
     const sched::MegaMoESchedulerArguments& sched, layout::MegaMoESignals* signals,
     char* smem_buf, uint32_t generation, uint32_t capacity) {
@@ -137,7 +137,7 @@ __device__ __forceinline__ void prepare_expert_layout_and_reshape_sfa(
     const auto* token_topk = sched.dispatch_token_topk + (generation & 1u) * (sched.staging.tokens / sizeof(uint32_t));
 
     if (!DG_MEGAMOE_SPLIT_SYNC && blockIdx.x == 0) {
-        prepare_stage1_metadata<TileScheduler, NumThreads>(
+        prepare_stage1_metadata<TileScheduler, NumThreads, PreferRowWave>(
             sched, signals, buffers, smem_buf, generation, capacity,
             gridDim.x - TileScheduler::kNumCopyBlocks);
     } else {
