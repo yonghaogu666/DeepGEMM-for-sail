@@ -54,6 +54,7 @@ struct Gemm2Tuning {
     std::optional<int> capacity{};
     bool requires_no_replicas = false;
     BlockwiseScatterTuning blockwise{};
+    bool rolling_k32 = false;
 };
 
 struct BufferTuning {
@@ -161,6 +162,17 @@ inline TuningConfig select_tuning(const TuningWorkload& w) {
     static const Gemm1Tuning group128_wide_g1{.tile = w4a8_m32n512s3, .pull_ctas = 18};
     static const Gemm1Tuning group128_fused_g1{.tile = w4a8_m32n256s3, .pull_ctas = 18,
                                                .fused_group_quantization = true};
+    static const Gemm1Tuning mimo_ep8_fused{
+        .tile = w4a8_m32n256s3, .pull_ctas = 18, .fused_group_quantization = true,
+        .rolling_k32 = true};
+    // EP32 Verify4 uses the same scatter tile for all three measured batch sizes.
+    static const Gemm1Tuning mimo_ep32_verify{
+        .tile = Tile{64, 256, 128, 64, 32, 3}, .pull_ctas = 12,
+        .fused_group_quantization = true, .rolling_k32 = true};
+    static const Gemm2Tuning mimo_ep32_scatter{
+        .tile = Tile{64, 256, 128, 64, 32, 4}, .rolling_k32 = true};
+    static const Gemm2Tuning mimo_ep8_scatter{
+        .tile = Tile{64, 256, 128, 64, 32, 3}, .rolling_k32 = true};
     static const Gemm1Tuning group128_fused_pull18{.pull_ctas = 18, .fused_group_quantization = true};
     static const TuningCase group128_long_k_decode16{
         .tokens = 16, .gemm1 = {.tile = w4a8_m16n256s3, .pull_ctas = 24},
@@ -243,16 +255,27 @@ inline TuningConfig select_tuning(const TuningWorkload& w) {
           {32, {.tile = w4a8_m32n512s3, .pull_ctas = 42, .input_schedule = W4A8InputSchedule::OverlapWeights},
            {w4a8_m32n256s3}, {}, true}, {64, {.pull_ctas = 24}},
           {128, group128_wide_g1, {w4a8_m32n256s3}}}, false, 0, 39},
+        // EP8 averages M/6 rows per expert. With BM32, 59 routed M tiles
+        // need a fourth GEMM2 pass (59 * 8 > 156 * 3). Use BM64 for
+        // scatter while retaining the smaller fused GEMM1 through M176.
+        {"mimo_v3_group128", P::W4A8Group128, 8, 384, 8, 2048, 5120, "situ",
+         {{176, mimo_ep8_fused, mimo_ep8_scatter},
+          {256, {.tile = Tile{64, 128, 128, 64, 32, 3}, .pull_ctas = 12,
+                 .pull_group_size = 12, .rolling_k32 = true, .reuse_quant_row_mapping = true}, mimo_ep8_scatter}},
+         true, 256, 39, false, 128},
         {"mimo_v3_group128", P::W4A8Group128, 8, 384, 8, 2048, 5120, "situ",
          {{16, {w4a8_m16n256s3}}, {32, {w4a8_m16n256s3}}, {64, {w4a8_m16n256s3}},
           {128, group128_fused_g1, {w4a8_m32n256s3}}}, false, 0, 39},
-        {"mimo_v3_group128", P::W4A8Group128, 8, 384, 8, 2048, 5120, "situ",
-         {{256, {.tile = Tile{64, 128, 128, 64, 32, 3}, .pull_ctas = 12,
-                 .pull_group_size = 12, .rolling_k32 = true, .reuse_quant_row_mapping = true}}}, false, 256, 39},
         {"mimo_v3_group128", P::W4A8Group128, 8, 384, 8, 2048, 5120, "situ", mimo_group128_prefill, false, 0, 39},
         {"mimo_v3_group128", P::W4A8Group128, 16, 384, 8, 2048, 5120, "situ",
          {{16, {w4a8_m16n256s3}}, {32, {w4a8_m16n256s3}, {small16}},
           {64, group128_fused_g1, {w4a8_m32n256s3}}, {128, group128_fused_pull18}}, false, 0, 39},
+        {"mimo_v3_group128", P::W4A8Group128, 32, 384, 8, 2048, 5120, "situ",
+         {{128, {.tile = w4a8_m32n256s3, .pull_ctas = 12,
+                 .fused_group_quantization = true, .rolling_k32 = true}, mimo_ep32_scatter},
+          {160, mimo_ep32_verify, mimo_ep32_scatter},
+          {256, mimo_ep32_verify, mimo_ep32_scatter}},
+         false, 256, 39},
         {"mimo_v3_group128", P::W4A8Group128, 32, 384, 8, 2048, 5120, "situ",
          {{16, {w4a8_m16n256s3}},
           {32, group128_fused_g1, {w4a8_m32n256s3}},

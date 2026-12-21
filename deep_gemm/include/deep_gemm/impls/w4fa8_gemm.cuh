@@ -243,7 +243,8 @@ public:
   }
 
   // MegaMoE shares the native mainloop and supplies activation or scatter.
-  template <bool UnrollKStages = false, class Scheduler, class Epilogue, class WaitForInput = InputReady>
+  template <bool UnrollKStages = false, bool InterleaveDecode = false,
+            class Scheduler, class Epilogue, class WaitForInput = InputReady>
   CUTLASS_DEVICE void run(Params const& params, char* smem_buf,
                          Scheduler& deep_scheduler, const Epilogue& epilogue, WaitForInput wait_for_input = {}) {
     constexpr bool PrefetchWeights = !cute::is_same_v<WaitForInput, InputReady>;
@@ -834,6 +835,11 @@ public:
                     for (int mb = 0; mb < ADistance && mb < SliceM; ++mb)
                       copy(smem_tiled_copy_A, tCsA(_, MStart + mb, kb, stage_idx), tCrA_copy_view(_, mb, Int<0>{}));
                   }
+                  // Each N fragment has its own accumulator. Preserve K order,
+                  // but consume packed B immediately instead of waiting for all N.
+                  static_assert(!InterleaveDecode || (!WideM && ADistance < 0));
+                  if constexpr (InterleaveDecode && WarpN == 64)
+                    s2r_copy_A(ResidentA ? k_tile_idx : stage_idx, kb);
                   if constexpr (WideM) {
 #pragma unroll
                     for (int nb = 0; nb < WarpN / 16; ++nb) {
@@ -855,15 +861,23 @@ public:
                           fp4_mma_dequant(n0 + j, 2 * kb + half);
                         }
                       }
+                      if constexpr (InterleaveDecode && WarpN != 64)
+                        s2r_copy_A(ResidentA ? k_tile_idx : stage_idx, kb);
 #pragma unroll
                       for (int j = 0; j < DecodeN; ++j) {
 #pragma unroll
                         for (int half = 0; half < 2; ++half)
                           quant_fp32C_to_e5m2B(n0 + j, kb, half);
+                        if constexpr (InterleaveDecode) {
+#pragma unroll
+                          for (int mb = 0; mb < SliceM; ++mb)
+                            cute::gemm(tiled_mma, tCrA(_, mb, Int<0>{}), tCrB(_, n0 + j, Int<0>{}),
+                                       mma_accum(_, mb, n0 + j));
+                        }
                       }
                     });
                   }
-                  if constexpr (ADistance < 0) {
+                  if constexpr (ADistance < 0 && !InterleaveDecode) {
                     s2r_copy_A(ResidentA ? k_tile_idx : stage_idx, kb);
 #pragma unroll
                     for (int nb = 0; nb < WarpN / 16; ++nb) {
@@ -871,7 +885,7 @@ public:
                       for (int mb = 0; mb < SliceM; ++mb)
                         cute::gemm(tiled_mma, tCrA(_, mb, Int<0>{}), tCrB(_, nb, Int<0>{}), mma_accum(_, mb, nb));
                     }
-                  } else {
+                  } else if constexpr (ADistance >= 0) {
                     auto load_a = [&](int mb) {
                       copy(smem_tiled_copy_A, tCsA(_, MStart + mb, kb, stage_idx),
                            tCrA_copy_view(_, mb % (ADistance + 1), Int<0>{}));

@@ -30,8 +30,27 @@ tokens per rank. Predecoded weights retain the generic policy.
   16×32 warp and two stages. Call the standard `fp8_fp4_mega_moe` API
   without a tile override.
 
-The [EP8 M256 profile](../performance/mimo_v3_bs64.md) additionally
-matches capacity 256 on 39-CU devices. It does not change the EP16 profile.
+For EP8 on 39-CU devices with capacity 256, let M be the input rows
+per rank before routing. From M128 to M176, GEMM1 uses a 32×256×128 tile
+with three stages, 18 pull CTAs and fused activation quantization.
+From M177 to M256, GEMM1 uses the
+[EP8 M256 profile](../performance/mimo_v3_bs64.md).
+GEMM2 uses a 64×256×128 tile from M128 to M256.
+With eight routes per token and 48 local experts, the average is M/6 rows
+per expert. Skew can push some experts past 32 rows well before M192,
+so a 32-row scatter tile can require another read of the same weights.
+At 59 such tiles, 8 N tiles per M tile exceed three passes of 156 CTAs.
+Both kernels unpack FP4 weights in K32 slices from M128 to M256.
+The rolling fragment path also skips unused 16-row MMA groups in GEMM2.
+The K128 scale groups, accumulation order and BF16 rounding are unchanged.
+For EP8 interleaved G1 with 48 local experts, a single warp publishes a
+stable G2 order by descending number of active 16-row groups. The 64×256
+scatter grid reverses CTA order on alternate waves. If any expert has zero
+or more than 64 tokens the original traversal is used. The physical rows
+and top-k destinations do not change.
+
+The selector uses the input row count and workspace geometry, so a prefill
+chunk with matching dimensions also qualifies. EP16 keeps its own profile.
 
 ## IHC and language head
 

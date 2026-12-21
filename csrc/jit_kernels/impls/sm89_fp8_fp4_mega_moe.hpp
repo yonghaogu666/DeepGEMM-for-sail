@@ -84,10 +84,22 @@ public:
                         "invalid MegaMoE layout");
             const layout::RoutedMoEInputLayout inputs(dispatch.num_ranks, dispatch.num_experts, dispatch.nmtpr,
                                                      dispatch.num_topk, dispatch.token_bytes, dispatch.sf_bytes, args.routing_bytes);
+            // Emit the schedule in the JIT key. The EP32 Verify4 variants
+            // share the small tile with EP8 and use a wider N on the M64 tile.
+            const int tokens = args.kernel_params.num_tokens;
+            const bool ep32_verify = dispatch.num_ranks == 32 && tile.num_sms == 39 &&
+                (tokens == 128 || tokens == 160 || tokens == 256);
+            const bool interleave_decode =
+                c.group_activation_scales && !c.predecode_weights && Activation == GatedActivation::SiTU &&
+                c.fragment == w4fa8::FragmentPolicy::RollingK32 && c.input_schedule == W4A8InputSchedule::Wait &&
+                (dispatch.num_ranks == 8 || ep32_verify) && dispatch.num_experts == 384 && dispatch.num_topk == 8 &&
+                dispatch.token_bytes == 2048 && c.n == 10240 && dispatch.nmtpr == 256 &&
+                ((tile.warp_m == 32 && tile.warp_n == 64 && tile.block_n == 256) ||
+                 (tile.warp_m == 64 && tile.warp_n == 32 && tile.block_n == (ep32_verify ? 256 : 128)));
             return fmt::format(R"(
 #define DG_MOE_FAST_MATH {}
 #include <deep_gemm/impls/sm89_fp8_fp4_mega_moe.cuh>
-using Builder = deep_gemm::MegaMoEFp8Fp4Gemm1Kernel<{}, {}, {}, {}, {}, {}, deep_gemm::GatedActivation({}), deep_gemm::w4fa8::FragmentPolicy::{}, deep_gemm::w4fa8::ALoadPolicy::{}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}>;
+using Builder = deep_gemm::MegaMoEFp8Fp4Gemm1Kernel<{}, {}, {}, {}, {}, {}, deep_gemm::GatedActivation({}), deep_gemm::w4fa8::FragmentPolicy::{}, deep_gemm::w4fa8::ALoadPolicy::{}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}>;
 static_assert(Builder::shared_memory_bytes() == {}, "MegaMoE shared storage size differs from host");
 static void __instantiate_kernel() {{
     auto ptr = reinterpret_cast<void*>(&deep_gemm::sm89_fp8_fp4_mega_moe_l1<Builder>);
@@ -102,7 +114,8 @@ static void __instantiate_kernel() {{
                 inputs.input_scales, inputs.dispatched_tokens, inputs.dispatched_scales, inputs.gemm2_metadata,
                 dispatch.nmtpr, args.routing_bytes, c.group_activation_scales, c.cache_group_scales, c.predecode_weights,
                 fuse_w4a8_group128_output(c), c.input_schedule != W4A8InputSchedule::Wait,
-                c.input_schedule == W4A8InputSchedule::OverlapWeightsUnrollK, c.paired_fp4_decode, args.launch_args.smem_size);
+                c.input_schedule == W4A8InputSchedule::OverlapWeightsUnrollK, c.paired_fp4_decode,
+                interleave_decode, args.launch_args.smem_size);
         } else {
             return fmt::format(R"(
 #include <deep_gemm/impls/sm89_fp8_fp4_mega_moe.cuh>

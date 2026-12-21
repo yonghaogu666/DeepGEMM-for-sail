@@ -849,7 +849,7 @@ inline const MegaMoEPrecisionConfigs& get_mega_moe_precision_configs(
                                                  scatter.predecoded_weights);
         TORCH_CHECK(scatter.smem_size <= device_runtime->get_prop()->sharedMemPerBlockOptin,
                     "W4A8 MegaMoE scatter exceeds shared memory capacity");
-        scatter.fragment = g2.fragment;
+        scatter.fragment = tuning.gemm2.rolling_k32 ? w4fa8::FragmentPolicy::RollingK32 : g2.fragment;
         result.combine.preload_routes = tuning.combine.preload_routes;
     } else {
         const bool blockwise = precision == Precision::FP8Blockwise;

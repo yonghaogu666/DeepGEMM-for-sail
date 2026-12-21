@@ -219,7 +219,7 @@ template <
     uint32_t kWarpN, uint32_t kStages, uint32_t kNumPullCTAs,
     GatedActivation Activation = GatedActivation::SwiGLU, class Gemm1Backend = void,
     uint32_t kPullGroupSize = kNumPullCTAs / 3, uint32_t kGemm2BlockM = 0, bool kGemm2ValidRows = true,
-    uint32_t kScaleGroups = 1, bool kPrefetchWeights = false>
+    uint32_t kScaleGroups = 1, bool kPrefetchWeights = false, class ScatterOrder = void>
 CUTLASS_DEVICE void dispatch_gemm1_device(
         void* workspace_base,
         const layout::SymBuffer<>& sym_buffer,
@@ -288,9 +288,12 @@ CUTLASS_DEVICE void dispatch_gemm1_device(
         workspace.get_expert_recv_count_sum_ptr(), lane_idx);
     const layout::Gemm2Metadata gemm2_meta(
         gemm2_metadata, kNumExpertsPerRank);
-    if (cta_idx == 0 && warp_idx == 0)
+    if (cta_idx == 0 && warp_idx == 0) {
         gemm2_meta.store_expert_layout<kNumExpertsPerRank, kBlockM, kGemm2BlockM, kGemm2ValidRows>(
             blocks, lane_idx, gemm2_block_info);
+        if constexpr (!cute::is_same_v<ScatterOrder, void>)
+            ScatterOrder::template publish<kBlockM>(gemm2_meta, blocks, lane_idx);
+    }
     const uint32_t total_m_blocks = blocks.total_blocks;
     constexpr uint32_t kNumNBlocks = kGemm1N / kBlockN;
 

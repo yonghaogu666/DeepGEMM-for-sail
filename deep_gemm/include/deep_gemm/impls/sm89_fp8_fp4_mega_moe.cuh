@@ -26,7 +26,8 @@ struct SingleTile {
 
 template <int BlockM, int BlockN, int K, int WarpM, int WarpN, int Stages, GatedActivation Activation,
           w4fa8::FragmentPolicy Fragment, w4fa8::ALoadPolicy ALoad, bool GroupActivationScales, bool CacheGroupScales,
-          bool PredecodedWeights, bool FusedGroupQuant, bool PrefetchWeights, bool UnrollKStages, bool PairedDecode = false>
+          bool PredecodedWeights, bool FusedGroupQuant, bool PrefetchWeights, bool UnrollKStages, bool PairedDecode = false,
+          bool InterleaveDecode = false>
 struct Gemm1 {
     static constexpr int WeightRowBytes = PredecodedWeights ? K : K / 2;
     using Kernel = cutlass::gemm::kernel::W4A8GEMM_MMA<
@@ -144,7 +145,7 @@ struct Gemm1 {
             static_assert(FusedGroupQuant || QueueTicketOffset + sizeof(uint32_t) <= BlockM * 128);
             Kernel{}.template run<UnrollKStages>(params, smem, scheduler, epilogue, wait_for_input);
         } else {
-            Kernel{}.run(params, smem, scheduler, epilogue);
+            Kernel{}.template run<false, InterleaveDecode>(params, smem, scheduler, epilogue);
         }
         if constexpr (FusedGroupQuant) {
             // The epilogue's quantization barrier published the ticket. Retire
@@ -234,6 +235,74 @@ struct Scatter {
     }
 };
 
+// On this W4A8 path only the BF16 backend would need src_rows. Reuse
+// its redundant copy of padded row counts for a local G2 traversal index.
+// Physical offsets, valid row counts and top-k destinations stay unchanged.
+struct SingleTileOrder {
+    static constexpr uint32_t Experts = 48;
+    static constexpr uint32_t Indexed = 1u << 31;
+    static constexpr uint32_t OffsetShift = 8;
+
+    template <uint32_t BlockM, class Blocks>
+    CUTLASS_DEVICE static void publish(const layout::Gemm2Metadata& meta, const Blocks& blocks, uint32_t lane) {
+        static_assert(BlockM == 32 || BlockM == 64);
+        const uint32_t a = blocks.rows[0], b = blocks.rows[1];
+        constexpr uint32_t all = 0xffffffffu;
+        // The normal layout remains valid for empty or multi-tile experts.
+        if (__ballot_sync(all, a == 0 || a > 64 || (lane < 16 && (b == 0 || b > 64))))
+            return;
+
+        // Stable counting sort by the number of live 16-row MMA groups.
+        const uint32_t before = (1u << lane) - 1;
+        uint32_t base = 0, first = lane, second = lane + 32;
+        #pragma unroll
+        for (int bucket = 3; bucket >= 0; --bucket) {
+            const uint32_t lo = __ballot_sync(all, (a - 1) / 16 == bucket);
+            const uint32_t hi = __ballot_sync(all, (b - 1) / 16 == bucket) & 0xffffu;
+            if ((a - 1) / 16 == bucket)
+                first = base + __popc(lo & before);
+            base += __popc(lo);
+            if ((b - 1) / 16 == bucket)
+                second = base + __popc(hi & before);
+            base += __popc(hi);
+        }
+        // Finish the original stores before overwriting another lane's slot.
+        __syncwarp();
+        meta.src_rows[first] = Indexed | ((blocks.begin[0] * BlockM) << OffsetShift) | lane;
+        if (lane < 16)
+            meta.src_rows[second] = Indexed | ((blocks.begin[1] * BlockM) << OffsetShift) | (lane + 32);
+    }
+};
+
+template <class Base>
+struct BalancedScatter : Base {
+    const int32_t* order;
+    bool indexed;
+
+    CUTLASS_DEVICE explicit BalancedScatter(const typename Base::Params& params)
+        : Base(params),
+          order(layout::Gemm2Metadata(const_cast<int32_t*>(params.grouped_layout), SingleTileOrder::Experts).src_rows),
+          indexed(__ldg(order) < 0) {}
+
+    CUTLASS_DEVICE bool fetch_next_work(uint32_t& m, uint32_t& n) {
+        if (!indexed)
+            return Base::fetch_next_work(m, n);
+        // Pair a heavier early task with a lighter late task on the same CTA.
+        const uint32_t wave = this->current_iter++;
+        const uint32_t slot = (wave & 1) ? gridDim.x - 1 - blockIdx.x : blockIdx.x;
+        const uint32_t work = wave * gridDim.x + slot;
+        if (work >= SingleTileOrder::Experts * Base::kNumNBlocks)
+            return false;
+        const uint32_t entry = __ldg(order + work / Base::kNumNBlocks);
+        this->curr_group_idx = entry & ((1u << SingleTileOrder::OffsetShift) - 1);
+        this->curr_cumsum_m = (entry & ~SingleTileOrder::Indexed) >> SingleTileOrder::OffsetShift;
+        this->curr_group_m = Base::BLOCK_M;  // Scatter::valid_rows supplies the true count.
+        m = 0;
+        n = work % Base::kNumNBlocks;
+        return true;
+    }
+};
+
 } // namespace deep_gemm::mega_moe::w4a8
 
 
@@ -247,7 +316,8 @@ template <int BLOCK_M_, int GEMM1_BLOCK_N_, int TOKEN_BYTES_, int GEMM1_WARP_M_,
           uint64_t LAYOUT_OFF_ISF_, uint64_t LAYOUT_OFF_PT_, uint64_t LAYOUT_OFF_PSF_,
           uint64_t LAYOUT_OFF_GEMM2_META_, int NMTPR_, uint64_t RoutingBytes_, bool GroupActivationScales = false,
           bool CacheGroupScales = false, bool PredecodedWeights = false, bool FusedGroupQuant = false,
-          bool PrefetchWeights_ = false, bool UnrollKStages = false, bool PairedDecode = false>
+          bool PrefetchWeights_ = false, bool UnrollKStages = false, bool PairedDecode = false,
+          bool InterleaveDecode = false>
 struct MegaMoEFp8Fp4Gemm1Kernel {
     static constexpr uint64_t routing_bytes = RoutingBytes_;
     static constexpr int BLOCK_M = BLOCK_M_, GEMM1_BLOCK_N = GEMM1_BLOCK_N_, TOKEN_BYTES = TOKEN_BYTES_;
@@ -265,12 +335,17 @@ struct MegaMoEFp8Fp4Gemm1Kernel {
     static constexpr uint64_t LAYOUT_OFF_PSF = LAYOUT_OFF_PSF_, LAYOUT_OFF_GEMM2_META = LAYOUT_OFF_GEMM2_META_;
     static constexpr int NMTPR = NMTPR_;
     static constexpr int ScaleGroups = GroupActivationScales ? TOKEN_BYTES / 128 : 1;
+    using ScatterOrder = std::conditional_t<
+        InterleaveDecode && GroupActivationScales && NUM_RANKS == 8 && NUM_EXPERTS_PER_RANK == 48 &&
+        TOKEN_BYTES == 2048 && GEMM1_N == 10240 && (BLOCK_M == 32 || BLOCK_M == 64),
+        mega_moe::w4a8::SingleTileOrder, void>;
     static constexpr bool PrefetchWeights = PrefetchWeights_;
 
     using Backend =
         mega_moe::w4a8::Gemm1<BLOCK_M, GEMM1_BLOCK_N, TOKEN_BYTES, GEMM1_WARP_M, GEMM1_WARP_N,
                               GEMM1_STAGES, ACTIVATION, FRAGMENT_POLICY, A_LOAD_POLICY, GroupActivationScales,
-                              CacheGroupScales, PredecodedWeights, FusedGroupQuant, PrefetchWeights, UnrollKStages, PairedDecode>;
+                              CacheGroupScales, PredecodedWeights, FusedGroupQuant, PrefetchWeights, UnrollKStages,
+                              PairedDecode, InterleaveDecode>;
     static constexpr uint32_t compute_bytes = sizeof(typename Backend::Kernel::SharedStorage);
     static constexpr uint32_t dispatch_bytes =
         ((NUM_EXPERTS * 4 + 15) & ~15u) + NUM_THREADS / 32 * TOKEN_BYTES;
@@ -294,7 +369,7 @@ __global__ __launch_bounds__(Builder::kNumThreads, Builder::kMinBlocks) void sm8
         Builder::TOKEN_BYTES, Builder::GEMM1_N, Builder::GEMM1_BLOCK_N, 128, Builder::GEMM1_WARP_M, Builder::GEMM1_WARP_N,
             Builder::GEMM1_STAGES,
         Builder::PULL_CTAS, Builder::ACTIVATION, Backend, Builder::PULL_GROUP_SIZE, Builder::GEMM2_BLOCK_M,
-            Builder::GEMM2_VALID_ROWS, Builder::ScaleGroups, Builder::PrefetchWeights>(
+            Builder::GEMM2_VALID_ROWS, Builder::ScaleGroups, Builder::PrefetchWeights, typename Builder::ScatterOrder>(
         p(0), sb, reinterpret_cast<int64_t*>(p(Builder::LAYOUT_OFF_ITI)), p(Builder::LAYOUT_OFF_IT),
         reinterpret_cast<float*>(p(Builder::LAYOUT_OFF_ISF)), p(Builder::LAYOUT_OFF_PT),
         reinterpret_cast<float*>(p(Builder::LAYOUT_OFF_PSF)), reinterpret_cast<int32_t*>(p(Builder::LAYOUT_OFF_GEMM2_META)),
@@ -343,10 +418,14 @@ __global__ __launch_bounds__(Builder::kNumThreads) void sm89_fp8_fp4_mega_moe_l2
     params.ptr_d = reinterpret_cast<cutlass::bfloat16_t*>(output);
     params.ptr_a_scale = a_scale;
     params.scheduler = TileSchedulerArguments(pool, rows);
-    sched::RoutedMegaMoEScheduler<Builder::N, Builder::K, Builder::BLOCK_M, Builder::BLOCK_N, Builder::NUM_GROUPS,
-        Builder::NUM_RANKS,
-                                  (Builder::BLOCK_M == 16 ? 1 : 2)>
-        scheduler(params.scheduler);
+    using Base = sched::RoutedMegaMoEScheduler<
+        Builder::N, Builder::K, Builder::BLOCK_M, Builder::BLOCK_N, Builder::NUM_GROUPS,
+        Builder::NUM_RANKS, (Builder::BLOCK_M == 16 ? 1 : 2)>;
+    using Scheduler = std::conditional_t<
+        Builder::NUM_GROUPS == 48 && Builder::NUM_RANKS == 8 && Builder::N == 2048 &&
+        Builder::K == 5120 && Builder::BLOCK_N == 256 && Builder::BLOCK_M == 64,
+        mega_moe::w4a8::BalancedScatter<Base>, Base>;
+    Scheduler scheduler(params.scheduler);
     const Epilogue epilogue{output,  a_scale,  valid, routes, offsets, rw,       rs,
                             masters, capacity, inv,   rinv,   smem,    self_rank};
     Kernel{}.run(params, smem, scheduler, epilogue);
