@@ -105,7 +105,7 @@ struct MegaMoEMxfp4Kernel {
     using Scheduler = sched::SM89MegaMoEScheduler<
         N, K, BM, BN, Groups, Stage,
         Ranks, CopyBlocks, KTilesPerFlag, TopK,
-        RegisterPipeline && !kIsLinear1 ? 8 : 2, kRegisterActivation && (Ranks == 4 || Ranks == 8)>;
+        RegisterPipeline && !kIsLinear1 ? 8 : 2, kRegisterActivation, kBalanceScatterTail>;
     struct Kernel {
         using ProblemShape = Shape<int, int, int, int>;
         using TileShape = typename Mainloop::TileShape;
@@ -189,8 +189,6 @@ struct MegaMoEMxfp4Kernel {
 
                     Epilogue consumer{epilogue_params, shared.epilogue};
                     while (scheduler.fetch_next_work(m_block, n_block)) {
-                        if constexpr (kBalanceScatterTail)
-                            scheduler.balance_scatter_tail(m_block, n_block);
                         auto shape = ProblemShape{scheduler.curr_problem_m(), n, k, 1};
                         consumer.consume(shape, TileShape{}, make_coord(m_block, n_block, _, 0),
                             tid - scatter_pipeline::kComputeThreads, epilogue_smem,
@@ -285,8 +283,6 @@ struct MegaMoEMxfp4Kernel {
                     } else if (!scheduler.fetch_next_work(m_block, n_block)) {
                         break;
                     }
-                    if constexpr (kBalanceScatterTail)
-                        scheduler.balance_scatter_tail(m_block, n_block);
                     const uint32_t m = scheduler.curr_problem_m();
                     const auto shape = ProblemShape{m, n, k, 1};
                     const auto coord = make_coord(m_block, n_block, _, 0);

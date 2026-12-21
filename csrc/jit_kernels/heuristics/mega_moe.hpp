@@ -209,7 +209,9 @@ static int select_l1_copy_blocks(
         return std::min({2, 3, 4, 6}, [&](int a, int b) { return score(a) < score(b); });
     }
 
-    int best_ncb = 3;
+    // The fused grid must leave at least one CTA for compute.
+    DG_HOST_ASSERT(config.num_sms >= 2);
+    int best_ncb = std::min(3, config.num_sms - 1);
     int64_t best_cost = INT64_MAX;
     // Visit the existing candidates first; NCB2 must strictly reduce cost.
     for (const int ncb : {3, 4, 6, 2}) {
@@ -389,7 +391,8 @@ static MegaMoEL2Config get_l2_config(
 
 // A contiguous scale transfer has no padding between its 64-row panels.
 static int fp4_scale_padding(int rows, int stages) {
-    return (ceil_div(rows, 64) * stages - 1) * 32;
+    const auto [padding, tail] = deep_gemm_fp4_common::get_sf_padding(rows);
+    return stages * padding - tail;
 }
 
 // Reserve the same BF16 ring as the warp scatter epilogue.
@@ -408,14 +411,15 @@ static MegaMoEL2Config make_warp_scatter_config(
 
 static constexpr int kMaxRegisterBlockM = 288;
 static constexpr int kMinRegisterRows = 32;
+static constexpr int kRegisterCopyBlocks = 4;
 
 static constexpr bool is_flash_prefill_ep(int ranks) {
     return ranks == 4 || ranks == 8;
 }
 
 static bool use_fp4_register_pipeline(int ranks, int groups, int masters, int topk,
-                                      int hidden, int intermediate, int tokens) {
-    if (topk != 6 || hidden != 5120 || intermediate != 2304)
+                                      int hidden, int intermediate, int tokens, int num_sms) {
+    if (num_sms <= kRegisterCopyBlocks || topk != 6 || hidden != 5120 || intermediate != 2304)
         return false;
     // Use logical experts for the workload threshold. Tile sizing uses the
     // physical expert count, including separate replica slots.
@@ -468,9 +472,11 @@ static MegaMoEConfig get_register_pipeline_config(
     const int ktpf = replica_prefill ? k / bk
                    : short_decode ? ceil_div(k, stages * 512) * (512 / bk)
                                   : aligned_copy_ktpf(k, bk, 16);
+    const int copy_blocks = replica_prefill ? kRegisterCopyBlocks - 1 : kRegisterCopyBlocks;
     const MegaMoEL1Config l1{{num_sms, bm, bn, bk, wm, wn, stages, smem},
-                             replica_prefill ? 3 : 4, ktpf, replica_prefill || short_decode};
-    DG_HOST_ASSERT(smem <= 256 * 1024 && fused_tile_fits(l1, num_ranks, num_experts_per_rank));
+                             copy_blocks, ktpf, replica_prefill || short_decode};
+    DG_HOST_ASSERT(smem <= deep_gemm_fp4_common::kPpuSmemCapacity &&
+                   fused_tile_fits(l1, num_ranks, num_experts_per_rank));
 
     constexpr int block_m = scatter_pipeline::kBlockM;
     // Prefill overlaps writeback but keeps the default scale layout and M ordering.

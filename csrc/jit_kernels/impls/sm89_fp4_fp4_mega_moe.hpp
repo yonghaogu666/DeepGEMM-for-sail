@@ -326,7 +326,7 @@ static void sm89_fp4_fp4_mega_moe(
     // Split execution keeps its original workspace and launch budget.
     const bool register_pipeline = phase == 0 && activation == GatedActivation::SwiGLU &&
         use_fp4_register_pipeline(num_ranks, num_experts_per_rank, l1_weights.size(0), num_topk,
-                                  hidden, intermediate_hidden, num_tokens);
+                                  hidden, intermediate_hidden, num_tokens, full_sms);
     const auto config = register_pipeline
         ? get_register_pipeline_config(num_ranks, num_experts_per_rank, hidden, intermediate_hidden,
                                        expected_m, full_sms, l1_replicas.weights != nullptr)

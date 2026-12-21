@@ -191,7 +191,7 @@ template <uint32_t SHAPE_N_, uint32_t SHAPE_K_,
           MegaMoEPhaseKind Stage, uint32_t kNumRanks_,
           uint32_t kNumCopyBlocks_ = 0, uint32_t kKTilesPerFlag_ = 0,
           uint32_t kNumTopK_ = 1,
-          uint32_t kGroupSpan = 2, bool kDirectGemm1Waves = false>
+          uint32_t kGroupSpan = 2, bool kDirectGemm1Waves = false, bool kBalanceScatterTail = false>
 struct SM89MegaMoEScheduler : MegaMoEGemm1Scheduler {
     static constexpr uint32_t SHAPE_N = SHAPE_N_;
     static constexpr uint32_t SHAPE_K = SHAPE_K_;
@@ -266,9 +266,8 @@ struct SM89MegaMoEScheduler : MegaMoEGemm1Scheduler {
         if constexpr (kIsFusedDispatch && kNumCopyBlocks > 0) {
             // Compute CTAs take complete waves directly; the shared queue
             // retains the copy CTAs' share and the incomplete final wave.
-            constexpr bool direct_waves = kNumRanks == 32 || kDirectGemm1Waves;
             const uint32_t workers = gridDim.x - kNumCopyBlocks;
-            const uint32_t waves = direct_waves ? num_blocks / gridDim.x : 0;
+            const uint32_t waves = kDirectGemm1Waves ? num_blocks / gridDim.x : 0;
             if (blockIdx.x >= kNumCopyBlocks && uint32_t(current_iter) < waves) {
                 __syncthreads();
                 next_block_idx = current_iter++ * workers + blockIdx.x - kNumCopyBlocks;
@@ -282,7 +281,7 @@ struct SM89MegaMoEScheduler : MegaMoEGemm1Scheduler {
                 next_block_idx += waves * workers;
                 __syncthreads();
             }
-            if constexpr (direct_waves) {
+            if constexpr (kDirectGemm1Waves) {
                 if (next_block_idx >= num_blocks) return false;
             }
         } else {
@@ -296,22 +295,10 @@ struct SM89MegaMoEScheduler : MegaMoEGemm1Scheduler {
                 return false;
             }
         } else {
-            return fetch_scatter_work<kGroupSpan>(*this, next_block_idx, m_block_idx, n_block_idx);
+            return fetch_scatter_work<kGroupSpan, kBalanceScatterTail>(
+                *this, next_block_idx, m_block_idx, n_block_idx);
         }
         return true;
-    }
-
-    CUTLASS_DEVICE void balance_scatter_tail(uint32_t& m, uint32_t& n) const {
-        // Visit partial M blocks early. For the final expert, keep all N tiles
-        // of the partial block together at the end of the grid traversal.
-        if (curr_group_idx + 1 == kNumGroups) {
-            const uint32_t task = (current_iter - 1u) * gridDim.x + blockIdx.x;
-            const uint32_t tile = task - curr_cumsum * kNumNBlocks;
-            m = tile / kNumNBlocks;
-            n = tile % kNumNBlocks;
-        } else {
-            m = (curr_group_m - 1) / BLOCK_M - m;
-        }
     }
 
     __device__ __forceinline__ int32_t curr_problem_m() const { return curr_group_m; }
