@@ -191,7 +191,7 @@ template <uint32_t SHAPE_N_, uint32_t SHAPE_K_,
           MegaMoEPhaseKind Stage, uint32_t kNumRanks_,
           uint32_t kNumCopyBlocks_ = 0, uint32_t kKTilesPerFlag_ = 0,
           uint32_t kNumTopK_ = 1,
-          uint32_t kGroupSpan = 2>
+          uint32_t kGroupSpan = 2, bool kDirectGemm1Waves = false>
 struct PPU0015_MegaMoEScheduler : MegaMoEGemm1Scheduler {
     static constexpr uint32_t SHAPE_N = SHAPE_N_;
     static constexpr uint32_t SHAPE_K = SHAPE_K_;
@@ -264,9 +264,9 @@ struct PPU0015_MegaMoEScheduler : MegaMoEGemm1Scheduler {
                                         uint32_t* ticket_storage = nullptr) {
         uint32_t next_block_idx;
         if constexpr (kIsFusedDispatch && kNumCopyBlocks > 0) {
-            // Only EP32 reserves complete waves for the initial compute CTAs.
-            // With zero reserved waves every CTA claims work from the queue.
-            constexpr bool direct_waves = kNumRanks == 32;
+            // Compute CTAs take complete waves directly; the shared queue
+            // retains the copy CTAs' share and the incomplete final wave.
+            constexpr bool direct_waves = kNumRanks == 32 || kDirectGemm1Waves;
             const uint32_t workers = gridDim.x - kNumCopyBlocks;
             const uint32_t waves = direct_waves ? num_blocks / gridDim.x : 0;
             if (blockIdx.x >= kNumCopyBlocks && uint32_t(current_iter) < waves) {

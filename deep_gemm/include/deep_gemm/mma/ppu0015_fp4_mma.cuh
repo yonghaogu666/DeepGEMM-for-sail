@@ -692,6 +692,13 @@ struct CollectiveMmaScaleFp4
       sf_s2r(sSFB, tCrSFB, base_offset_sfb, lane_idx, Int<0>{}, 0);
     }
 
+    // Wrapping the K loop in a lambda changes HGCC register allocation
+    // even for full tiles. Keep the wrapper local to the trimmed G1 JIT.
+#if DG_MEGAMOE_TRIM_M
+    auto run_product = [&](auto active_rows) {
+#else
+    constexpr auto active_rows = Int<decltype(size<1>(tCrA))::value>{};
+#endif
     auto process_kblock_iterations = [&](auto k_block, auto last_tile) {
       constexpr bool wrap = k_block == K_BLOCK_MAX - 1;
       constexpr bool prefetch = !wrap || !decltype(last_tile)::value;
@@ -712,7 +719,7 @@ struct CollectiveMmaScaleFp4
       if constexpr (RegisterActivation) {
         // Issue the next B fragment after the first of four N steps.
         // Keep the same serpentine MMA order and packed scale indices.
-        constexpr int rows = decltype(size<1>(tCrA))::value;
+        constexpr int rows = decltype(active_rows)::value;
         static_assert(decltype(size<1>(tCrB))::value == 4 && rows <= 4);
         for_each(make_int_sequence<4>{}, [&](auto n) {
           if constexpr (prefetch && n == 1)
@@ -776,6 +783,20 @@ struct CollectiveMmaScaleFp4
         process_kblock_iterations(k_block, _1{});
       });
     }
+#if DG_MEGAMOE_TRIM_M
+    };
+    static_assert(RegisterActivation && decltype(size<1>(tCrA))::value == 3);
+    // M fragments are interleaved across warps. Every warp takes the
+    // same path, including all waits and shared-memory barriers.
+    constexpr int band = 16 * warp_on_m;
+    const auto valid_m = get<0>(residue_mnk);
+    if (valid_m <= band)
+      run_product(_1{});
+    else if (valid_m <= 2 * band)
+      run_product(_2{});
+    else
+      run_product(_3{});
+#endif
     // TODO: original cutlass3 miss this sync
     cp_async_wait<0>();
     sync_compute_group();

@@ -108,7 +108,7 @@ struct MegaMoEMxfp4Kernel {
     using Scheduler = sched::PPU0015_MegaMoEScheduler<
         N, K, BM, BN, Groups, Stage,
         Ranks, CopyBlocks, KTilesPerFlag, TopK,
-        RegisterPipeline && !kIsLinear1 ? 8 : 2>;
+        RegisterPipeline && !kIsLinear1 ? 8 : 2, kRegisterActivation && (Ranks == 4 || Ranks == 8)>;
     struct Kernel {
         using ProblemShape = Shape<int, int, int, int>;
         using TileShape = typename Mainloop::TileShape;

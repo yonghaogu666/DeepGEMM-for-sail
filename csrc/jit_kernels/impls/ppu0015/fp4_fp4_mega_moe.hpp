@@ -52,6 +52,7 @@ public:
     struct LaunchInfo {
         int n, k, block_m, block_n, block_k, warp_m, warp_n, num_groups, num_stages, num_sms;
         int copy_blocks = 0, k_tiles_per_flag = 0, topk = 1;
+        bool trim_mma_rows = false;
         bool apply_clamp = false, wide_offsets = false, warp_pipeline = false;
         bool has_linear_beta = true;
         bool fast_math = true;
@@ -88,6 +89,7 @@ public:
         return fmt::format(R"(
 #define DG_MEGAMOE_OWNER_MODE {}
 #define DG_MEGAMOE_SPLIT_SYNC {}
+#define DG_MEGAMOE_TRIM_M {}
 #include <deep_gemm/impls/ppu0015_fp4_fp4_mega_moe.cuh>
 using Builder = deep_gemm::MegaMoEMxfp4Kernel<{}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, deep_gemm::GatedActivation::{}, {}, {}, {}, static_cast<deep_gemm::Stage1RoutePolicy>({}), {}, {}>;
 using Kernel = Builder::Kernel;
@@ -99,6 +101,7 @@ static void __instantiate_kernel() {{
     auto ptr = reinterpret_cast<void*>(&deep_gemm::{}<{}>);
 }}
 )", static_cast<int>(!kIsLinear1), static_cast<int>(a.split_sync),
+            static_cast<int>(info.trim_mma_rows),
             info.n, info.k, info.block_m, info.block_n, info.block_k, info.warp_m, info.warp_n, info.num_groups, info.num_stages,
             Ranks, kIsLinear1 ? "deep_gemm::MegaMoEPhaseKind::Linear1" : "deep_gemm::MegaMoEPhaseKind::Linear2",
             info.copy_blocks, info.k_tiles_per_flag, info.topk,
@@ -194,7 +197,7 @@ static auto make_linear1_args(
                         .warp_m = config.warp_m, .warp_n = config.warp_n, .num_groups = num_experts_per_rank, .num_stages = config.num_stages,
                         .num_sms = config.num_sms,
                         .copy_blocks = config.copy_blocks, .k_tiles_per_flag = config.k_tiles_per_flag,
-                        .topk = num_topk,
+                        .topk = num_topk, .trim_mma_rows = config.trim_mma_rows,
                         .apply_clamp = apply_clamp, .has_linear_beta = has_linear_beta, .fast_math = fast_math,
                         .routes = select_stage1_routes(scheduler.num_source_tokens, Ranks, num_topk, k / 256, config, true)},
         .launch_args = {dim3(1), dim3((config.block_m / config.warp_m) * (config.block_n / config.warp_n) * 32), config.smem_size},
@@ -285,12 +288,13 @@ static void ppu0015_fp4_fp4_mega_moe(
     float activation_clamp, int expected_m, GatedActivation activation,
     float situ_beta, float situ_linear_beta, float activation_alpha, bool fast_math) {
     const auto num_ranks = static_cast<int>(sym_buffer_ptrs.size());
-    const bool register_pipeline = !l1_replicas.weights && activation == GatedActivation::SwiGLU &&
-        use_fp4_register_pipeline(num_ranks, num_experts_per_rank * num_ranks, num_topk,
+    const bool register_pipeline = activation == GatedActivation::SwiGLU &&
+        use_fp4_register_pipeline(num_ranks, num_experts_per_rank, l1_weights.size(0), num_topk,
                                   hidden, intermediate_hidden, num_tokens);
     const auto& config = get_mega_moe_config(num_ranks, num_experts_per_rank, num_max_tokens_per_rank,
                                              hidden, intermediate_hidden, expected_m, device_runtime->get_num_sms(),
-                                             num_tokens, num_topk, activation, register_pipeline);
+                                             num_tokens, num_topk, activation, register_pipeline,
+                                             l1_replicas.weights != nullptr);
     const auto& l1_config = config.l1;
     const auto& l2_config = config.l2;
     const bool split_sync = get_env<int>("DG_MEGAMOE_SPLIT_SYNC", 0) != 0;
@@ -320,7 +324,7 @@ static void ppu0015_fp4_fp4_mega_moe(
         l2_args.tokens = num_tokens;
         l2_args.topk = num_topk;
         l2_args.split_sync = split_sync;
-        l2_args.register_pipeline = register_pipeline;
+        l2_args.register_pipeline = register_pipeline && Ranks == 32;
         l2_args.overlap_scatter = l2_config.overlap_scatter;
 
         launch_linear1<Ranks>(activation, activation_clamp, situ_beta, situ_linear_beta, activation_alpha,
