@@ -288,11 +288,12 @@ static void ppu0015_fp4_fp4_mega_moe(
     float activation_clamp, int expected_m, GatedActivation activation,
     float situ_beta, float situ_linear_beta, float activation_alpha, bool fast_math) {
     const auto num_ranks = static_cast<int>(sym_buffer_ptrs.size());
+    const int num_sms = device_runtime->get_num_sms();
     const bool register_pipeline = activation == GatedActivation::SwiGLU &&
         use_fp4_register_pipeline(num_ranks, num_experts_per_rank, l1_weights.size(0), num_topk,
-                                  hidden, intermediate_hidden, num_tokens);
+                                  hidden, intermediate_hidden, num_tokens, num_sms);
     const auto& config = get_mega_moe_config(num_ranks, num_experts_per_rank, num_max_tokens_per_rank,
-                                             hidden, intermediate_hidden, expected_m, device_runtime->get_num_sms(),
+                                             hidden, intermediate_hidden, expected_m, num_sms,
                                              num_tokens, num_topk, activation, register_pipeline,
                                              l1_replicas.weights != nullptr);
     const auto& l1_config = config.l1;
