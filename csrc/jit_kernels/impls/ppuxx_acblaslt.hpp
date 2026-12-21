@@ -1,7 +1,6 @@
 #pragma once
 
 #include <acblasLt.h>
-#include <ATen/cuda/CUDAContext.h>
 #include <ATen/cuda/CUDADataType.h>
 
 #include "../../jit/device_runtime.hpp"
@@ -9,6 +8,15 @@
 #include "../../utils/compatibility.hpp"
 
 namespace deep_gemm {
+
+static hggcDataType acblaslt_data_type(at::ScalarType dtype) {
+#ifdef DG_TORCH_CUDA_SDK
+    // The two SDKs expose distinct enum types for the same BLAS ABI.
+    static_assert(int(HGGC_R_16BF) == int(CUDA_R_16BF) && int(HGGC_R_16F) == int(CUDA_R_16F) &&
+                  int(HGGC_R_32F) == int(CUDA_R_32F) && int(HGGC_R_8F_E4M3) == int(CUDA_R_8F_E4M3));
+#endif
+    return static_cast<hggcDataType>(at::cuda::ScalarTypeToCudaDataType(dtype));
+}
 
 static auto get_acblaslt_layout(const hggcDataType& type, const int& rows, const int& cols, const int& ld,
                                 const std::optional<int>& batch_count = std::nullopt,
@@ -106,9 +114,9 @@ static void acblaslt_gemm(const torch::Tensor& lhs, const torch::Tensor& rhs,
     const auto trans_b = a_major == MajorType::K ? ACBLAS_OP_N : ACBLAS_OP_T;
 
     // Matrix layouts
-    const auto hggc_type_a = at::cuda::ScalarTypeToCudaDataType(rhs.scalar_type());
-    const auto hggc_type_b = at::cuda::ScalarTypeToCudaDataType(lhs.scalar_type());
-    const auto hggc_type_d = at::cuda::ScalarTypeToCudaDataType(out.scalar_type());
+    const auto hggc_type_a = acblaslt_data_type(rhs.scalar_type());
+    const auto hggc_type_b = acblaslt_data_type(lhs.scalar_type());
+    const auto hggc_type_d = acblaslt_data_type(out.scalar_type());
     const auto layout_a = b_major == MajorType::K ? get_acblaslt_layout(hggc_type_a, k, n, rhs.stride(0))
                                                            : get_acblaslt_layout(hggc_type_a, n, k, rhs.stride(1));
     const auto layout_b = a_major == MajorType::K ? get_acblaslt_layout(hggc_type_b, k, m, lhs.stride(0))

@@ -9,11 +9,10 @@
 #include <hggc_runtime_api.h>
 #include <torch/version.h>
 #include <torch/torch.h>
-#include <ATen/cuda/CUDAContext.h>
-#include <c10/cuda/CUDAStream.h>
 
 #include "../utils/exception.hpp"
 #include "../utils/lazy_init.hpp"
+#include "../utils/torch_cuda_context.hpp"
 
 #define PYTORCH_SUPPORTS_GET_ACBLASLT_HANDLE (TORCH_VERSION_MAJOR > 2 or (TORCH_VERSION_MAJOR == 2 and TORCH_VERSION_MINOR >= 3))
 
@@ -121,7 +120,7 @@ public:
     acblasLtHandle_t get_acblaslt_handle() const {
 #if PYTORCH_SUPPORTS_GET_ACBLASLT_HANDLE
         if (use_pytorch_managed_acblaslt_handle)
-            return at::cuda::getCurrentCUDABlasLtHandle();
+            return reinterpret_cast<acblasLtHandle_t>(at::cuda::getCurrentCUDABlasLtHandle());
 #endif
         return acblaslt_handle;
     }

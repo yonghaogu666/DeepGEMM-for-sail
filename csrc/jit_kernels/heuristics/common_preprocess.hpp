@@ -4,7 +4,7 @@
 #include <utility>
 #include <vector>
 #include <torch/torch.h>
-#include <ATen/cuda/CUDAContext.h>
+#include "../../utils/torch_cuda_context.hpp"
 #include "../../utils/math.hpp"
 #include "common_nvfp4_w4a8_preprocess.hpp"
 #include "../../utils/utils.hpp"

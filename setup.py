@@ -172,6 +172,10 @@ def get_package_version(ppu_sdk_version):
 
 if __name__ == '__main__':
     extra_cxx_args = ["-O3", "-std=c++17", "-DUSE_HGGC"]
+    cuda_include = os.path.join(ppu_sdk, 'CUDA_SDK', 'include')
+    if torch.version.cuda and os.path.isfile(os.path.join(cuda_include, 'cuda_runtime_api.h')):
+        build_include_dirs.append(cuda_include)
+        extra_cxx_args.append("-DDG_TORCH_CUDA_SDK")
     extra_hgcc_args = ["-O3", "-std=c++17", "--use_fast_math", "-DUSE_HGGC"]
 
     ppu_sdk_version = get_ppu_sdk_version()
