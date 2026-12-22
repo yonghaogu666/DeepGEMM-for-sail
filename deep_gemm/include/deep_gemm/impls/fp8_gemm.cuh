@@ -40,7 +40,8 @@ template <
   class TileScheduler_,
   bool kEnableSboOverlap = false,
   bool kUseNStageKernel = false,
-  bool kUseReplicaWeights = false
+  bool kUseReplicaWeights = false,
+  class TailMainloop = void
 >
 class DeepGemmUniversal;
 
@@ -50,7 +51,8 @@ template <
   class CollectiveEpilogue_,
   class TileScheduler_,
   bool kEnableSboOverlap,
-  bool kUseReplicaWeights
+  bool kUseReplicaWeights,
+  class TailMainloop
 >
 class DeepGemmUniversal<
   ProblemShape_,
@@ -59,7 +61,8 @@ class DeepGemmUniversal<
   TileScheduler_,
   kEnableSboOverlap,
   false,
-  kUseReplicaWeights
+  kUseReplicaWeights,
+  TailMainloop
 > {
 public:
   //
@@ -319,7 +322,6 @@ public:
 
     // Get the appropriate blocks for this thread block -- potential for thread block locality
     int thread_idx = int(threadIdx.x);
-    auto blk_shape = TileShape{}; // (BLK_M,BLK_N,BLK_K)
     auto strides = make_stride(make_stride(_0{}, _1{}), make_stride(_0{}, M));
     uint32_t m_block_idx, n_block_idx;
     #pragma clang loop licm(disable)
@@ -358,55 +360,50 @@ public:
       LayoutSFA layout_SFA = make_layout(append(shape(mk_layout), L), append(stride(mk_layout), size(filter_zeros(mk_layout))));
 
       auto blk_coord_mnkl = make_coord(m_coord, n_coord, _, l_coord);
-      CollectiveMainloop collective_mainloop;
-      // update actual global ptr offset
-      MainloopParams update_params = {
-        ptr_A, params.mainloop.dA, ptr_B, params.mainloop.dB, 4,
-        ptr_scale_A, layout_SFA,
-        ptr_scale_B, params.mainloop.layout_SFB
-      };
       problem_shape_MNKL = ProblemShape{M, N, K, L};
-      auto load_inputs = collective_mainloop.load_init(problem_shape_MNKL, blk_coord_mnkl, update_params);
-      static_assert(cute::tuple_size_v<decltype(load_inputs)> >= 4, "Expected A, B and their scales");
+      auto run_tile = [&](auto& loop, auto load_coord) {
+        using Loop = std::remove_reference_t<decltype(loop)>;
+        constexpr auto shape_mnk = typename Loop::TileShape{};
+        typename Loop::Params loop_params = {
+          ptr_A, params.mainloop.dA, ptr_B, params.mainloop.dB, 4,
+          ptr_scale_A, layout_SFA, ptr_scale_B, params.mainloop.layout_SFB
+        };
+        auto inputs = loop.load_init(problem_shape_MNKL, load_coord, loop_params);
+        static_assert(cute::tuple_size_v<decltype(inputs)> >= 4, "Expected A, B and their scales");
+        Tensor gA = get<0>(inputs);
+        Tensor gB = get<1>(inputs);
+        auto residue = make_tuple(M - size<0>(gA) * get<0>(load_coord),
+                                  N - size<0>(gB) * n_coord,
+                                  K - size<1>(gA) * size<2>(gA));
+        typename Loop::TiledMma mma;
+        Tensor accum = partition_fragment_C(mma, take<0, 2>(shape_mnk));
+        clear(accum);
+        auto k_iter = cute::make_coord_iterator(shape<2>(gA));
+        int k_tiles = size<2>(gA);
+        fp8_gemm_mainloop<select_fp8_k_loop_unroll()>(
+          loop, inputs, accum, k_iter, k_tiles, thread_idx, smem_buf);
 
-      Tensor gA = get<0>(load_inputs);
-      Tensor gB = get<1>(load_inputs);
-      // Compute tile residues for predication
-      auto m_max_coord = M - size<0>(gA) * get<0>(blk_coord_mnkl);                             // M - BLK_M * m_coord
-      auto n_max_coord = N - size<0>(gB) * get<1>(blk_coord_mnkl);                             // N - BLK_N * n_coord
-      auto k_residue   = K - size<1>(gA) * size<2>(gA);                                        // K - BLK_K * k_coord_max
-      auto residue_mnk = make_tuple(m_max_coord, n_max_coord, k_residue);
-      // Allocate the tiled_mma and the accumulators for the (M,N) blk_shape
-      TiledMma tiled_mma;
-      Tensor accumulators = partition_fragment_C(tiled_mma, take<0,2>(blk_shape)); // (MMA,MMA_M,MMA_N)
-      clear(accumulators);
-
-      auto k_tile_iter  = cute::make_coord_iterator(shape<2>(gA));
-      int  k_tile_count = size<2>(gA);
-
-      fp8_gemm_mainloop<select_fp8_k_loop_unroll()>(
-        collective_mainloop,
-        load_inputs,
-        accumulators,
-        k_tile_iter, k_tile_count,
-        thread_idx,
-        smem_buf
-      );
-      // update params.epilogue for ptrC and ptrD
-      auto params_epilogue_local = params.epilogue;
-      params_epilogue_local.ptr_D += deep_scheduler.curr_offset_c(cute::get<2>(params_epilogue_local.dD));
-      // Epilogue and write to gD
-      CollectiveEpilogue epilogue{params_epilogue_local, shared_storage.tensors.epilogue};
-      epilogue(
-        problem_shape_MNKL,
-        blk_shape,
-        blk_coord_mnkl,
-        accumulators,
-        tiled_mma,
-        residue_mnk,
-        thread_idx,
-        (char*)&shared_storage.tensors.epilogue
-      );
+        auto out = params.epilogue;
+        out.ptr_D += deep_scheduler.curr_offset_c(cute::get<2>(out.dD));
+        CollectiveEpilogue epilogue{out, shared_storage.tensors.epilogue};
+        epilogue(problem_shape_MNKL, shape_mnk, blk_coord_mnkl, accum, mma, residue,
+                 thread_idx, (char*)&shared_storage.tensors.epilogue);
+      };
+      if constexpr (!std::is_void_v<TailMainloop>) {
+        constexpr int full_m = size<0>(TileShape{});
+        constexpr int tail_m = size<0>(typename TailMainloop::TileShape{});
+        static_assert(full_m % tail_m == 0 && !kEnableSboOverlap);
+        static_assert(TailMainloop::NumThreadsPerCTA == MaxThreadsPerBlock);
+        static_assert(sizeof(typename TailMainloop::SharedStorage) <= SharedStorageSize);
+        if (M - m_coord * full_m <= tail_m) {
+          // Rescale the load coordinate only. The epilogue keeps the full tile index.
+          TailMainloop tail;
+          run_tile(tail, make_coord(m_coord * (full_m / tail_m), n_coord, _, l_coord));
+          continue;
+        }
+      }
+      CollectiveMainloop mainloop;
+      run_tile(mainloop, blk_coord_mnkl);
       if constexpr(kEnableSboOverlap && TileScheduler::GEMM_TYPE == GemmType::MGroupedMasked) {
         cp_async_wait<0>();
         __syncthreads();

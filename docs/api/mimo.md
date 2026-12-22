@@ -1,5 +1,12 @@
 # MiMo V3 decode on M890P
 
+For EP32 with 384 experts, top-8 SiTU and a 256-token workspace per rank,
+the W4A8 group-128 path tunes dispatch and scatter at M128, M160 and M256.
+At M256, blockwise W8A8 can use a 64-row mainloop for short expert tails
+within the 192-row scatter grid. When the local workload exceeds three
+waves, it defers short tiles and reverses CTA order for the fourth wave.
+The physical pool row offsets and the output scatter layout are unchanged.
+
 Initialize the pinned submodules before building.
 
 ```bash

@@ -326,6 +326,7 @@ struct ScatterConfig {
     int block_n = 0;
     int scratch_rows = 0;
     bool warp_schedule = false, reuse_smem = false;
+    bool balance_short_tails = false;
     int smem_size = 0;
     bool check_packed_routes = false;
     int k = 0;
@@ -572,6 +573,8 @@ inline ScatterConfig fp8_blockwise_scatter_config(int n, int k, int groups, int 
     c.warp_n = c.block_n / 4;
     c.warp_schedule = tuning.blockwise.warp_schedule;
     c.scratch_rows = tuning.blockwise.scratch_rows.value_or(c.block_m);
+    c.balance_short_tails = tuning.blockwise.balance_short_tails && groups == masters &&
+        c.block_m == 192 && c.block_n == 256 && c.num_stages == 4;
 
     // Prefer disjoint storage to avoid a barrier. If a full BF16 tile would not
     // fit, reuse the mainloop storage instead of scattering in smaller chunks.

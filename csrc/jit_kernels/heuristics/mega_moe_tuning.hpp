@@ -28,6 +28,7 @@ struct BlockwiseScatterTuning {
     std::optional<int> scratch_rows{};
     int num_sms = 0;
     bool warp_schedule = false, force_reuse_smem = false;
+    bool balance_short_tails = false;
 };
 
 struct CombineTuning {
@@ -201,6 +202,12 @@ inline TuningConfig select_tuning(const TuningWorkload& w) {
                scatter({32, 128, 128, 16, 32, 3}, {.warp_schedule = true, .force_reuse_smem = true})},
           {128, decode_g1(64, 12, {.work = Gemm1WorkSchedule::Static}), scatter(bm128n256s4, warp_schedule)}},
          false, 128, 39, true},
+        {"mimo_v3_decode", P::FP8Blockwise, 32, 384, 8, 2048, 5120, "situ",
+         // Preload local routes ahead of the scatter barrier throughout the
+         // measured decode range. Only a full workspace uses balanced G2 tails.
+         {{.tokens = 255, .preload_routes = true},
+          {.tokens = 256, .gemm2 = {.blockwise = {.balance_short_tails = true}}, .preload_routes = true}},
+         true, 256, 39, false, 128},
         {"mimo_v3_decode", P::FP8Blockwise, 32, 384, 8, 2048, 5120, "situ",
          {{16, decode_g1(64, 8, {.quant_lanes = 32}), scatter(bm64n128s3, warp_schedule16)},
           {32, decode_g1(64, 16, {}, PullSchedule::Pipelined),

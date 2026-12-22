@@ -81,6 +81,7 @@ public:
             cute::Tensor<Engine, Layout> const& accum, Mma mma,
             Residue residue, int thread, char*) {
         using namespace cute;
+        // Loads may use a narrow MMA tile. Scatter still addresses the original pool tile.
         const unsigned row_start = unsigned(get<0>(block_coord)) * BlockM;
         const unsigned n_start = unsigned(get<1>(block_coord)) * BlockN;
         const unsigned pool_base =
@@ -88,7 +89,7 @@ public:
         // Blockwise GEMM2 schedules exact expert rows. Pool padding only changes the address.
         const unsigned valid = min(unsigned(BlockM), unsigned(get<0>(residue)));
         auto coords = mma.get_thread_slice(thread).partition_C(
-            make_identity_tensor(make_shape(Int<BlockM>{}, Int<BlockN>{})));
+            make_identity_tensor(take<0, 2>(BlockShape{})));
         static_assert(decltype(size<0>(shape<0>(coords)))::value == 2);
         using ExpectedLayout = cute::Layout<
             Shape<Shape<_4, _8>, Shape<_2, _2, _2>>,
@@ -97,7 +98,7 @@ public:
         // The innermost fragment is an adjacent N pair, as in the existing
         // full-tile scatter epilogue; preserve the same BF16 rounding.
         constexpr auto probe_coords = Mma{}.get_thread_slice(_0{}).partition_C(
-            make_identity_tensor(make_shape(Int<BlockM>{}, Int<BlockN>{})));
+            make_identity_tensor(take<0, 2>(BlockShape{})));
         constexpr auto probe_fragment = Mma::make_fragment_C(probe_coords);
         CUTE_STATIC_ASSERT_V((stride<0, 0>(probe_fragment) == _1{}));
         using Pair = cutlass::Array<float, 2>;
@@ -213,8 +214,57 @@ struct ValidRowsPoolScheduler<N, K, BlockM, BlockN, Groups, Ranks, true>
     }
 };
 
+// With 39 CTAs, 15 M tiles of eight N panels spill into a fourth wave.
+// Defer one short tile per expert, then give the fourth wave to CTAs
+// that ran the short tiles at the end of the third wave.
+template <class Base, int BlockM, int TailM, int Groups>
+struct BalancedTailScheduler : Base {
+    static_assert(Groups <= 32 && BlockM % TailM == 0);
+    using Params = typename Base::Params;
+    uint32_t rows, first, limit, regular_tiles, tail_tile;
+    bool preserve_order;
+
+    CUTLASS_DEVICE explicit BalancedTailScheduler(const Params& params) : Base(params) {
+        const unsigned lane = threadIdx.x % 32;
+        rows = lane < Groups ? __ldg(params.grouped_layout + lane) : 0;
+        const unsigned remainder = rows % BlockM;
+        const bool defer = remainder && remainder <= TailM;
+        const unsigned mask = __ballot_sync(0xffffffffu, defer);
+        const unsigned regular = (rows + BlockM - 1) / BlockM - unsigned(defer);
+        limit = regular;
+        #pragma unroll
+        for (int d = 1; d < Groups; d *= 2) {
+            const unsigned prior = __shfl_up_sync(0xffffffffu, limit, d);
+            if (lane >= d) limit += prior;
+        }
+        first = limit - regular;
+        regular_tiles = __shfl_sync(0xffffffffu, limit, Groups - 1);
+        tail_tile = defer ? regular_tiles + __popc(mask & ((1u << lane) - 1u)) : 0xffffffffu;
+        preserve_order = (regular_tiles + __popc(mask)) * Base::kNumNBlocks <= 3u * gridDim.x;
+    }
+
+    CUTLASS_DEVICE bool fetch_next_work(uint32_t& m, uint32_t& n) {
+        if (preserve_order) return Base::fetch_next_work(m, n);
+        const unsigned wave = this->current_iter++;
+        const unsigned slot = wave == 3 ? gridDim.x - 1 - blockIdx.x : blockIdx.x;
+        const unsigned work = wave * gridDim.x + slot;
+        const unsigned tile = work / Base::kNumNBlocks;
+        const bool regular = tile < regular_tiles;
+        const bool owns = regular ? first <= tile && tile < limit : tail_tile == tile;
+        const unsigned owners = __ballot_sync(0xffffffffu, owns);
+        if (!owners) return false;
+        const int expert = __ffs(owners) - 1;
+        this->curr_group_idx = expert;
+        this->curr_group_m = __shfl_sync(0xffffffffu, rows, expert);
+        this->curr_cumsum_m = __ldg(this->pool_row_offsets + expert);
+        m = __shfl_sync(0xffffffffu, regular ? tile - first : limit - first, expert);
+        n = work % Base::kNumNBlocks;
+        return true;
+    }
+};
+
 template <int N, int K, int Groups, int MasterGroups, int Stages, int BlockM, int ScratchRows, int Ranks, int BlockN,
-          bool WarpSchedule = false, bool ReuseScatterSmem = false>
+          bool WarpSchedule = false, bool ReuseScatterSmem = false, bool BalanceShortTails = false>
 struct Gemm2Scatter {
     // Native blockwise mainloop and GroupedNoPad scheduler, with the existing
     // shared MoE epilogue adapter. The checkpoint scales remain 128x128.
@@ -226,12 +276,14 @@ struct Gemm2Scatter {
     using ScaleShape = cute::Shape<cute::_1, cute::_128, cute::_128>;
     using ScaleConfig = decltype(cutlass::detail::ppu_trivial_blockwise_scale_config<
         ScaleShape, false, true>(ScaleShape{}));
-    using Mainloop = typename cutlass::gemm::collective::CollectiveBuilder<
+    template <typename ShapeMNK, typename WarpMNK>
+    using BuildLoop = cutlass::gemm::collective::CollectiveBuilder<
         cutlass::arch::PPU0015, cutlass::arch::OpClassTensorOp,
         cutlass::float_e4m3_t, cute::tuple<cutlass::layout::RowMajor, decltype(ScaleConfig::deduce_layoutSFA())>, 1,
         cutlass::float_e4m3_t, cute::tuple<cutlass::layout::ColumnMajor, decltype(ScaleConfig::deduce_layoutSFB())>, 1,
-        float, Tile, Warp, cute::Int<Stages>,
-        cutlass::gemm::KernelAiuMultistageWithBlockWiseScale>::CollectiveOp;
+        float, ShapeMNK, WarpMNK, cute::Int<Stages>,
+        cutlass::gemm::KernelAiuMultistageWithBlockWiseScale>;
+    using Mainloop = typename BuildLoop<Tile, Warp>::CollectiveOp;
     using Stride = cutlass::detail::TagToStrideA_t<cutlass::layout::RowMajor>;
     using NativeEpilogue = cutlass::epilogue::collective::DefaultEpilogueNoTsm<
         Stride, Stride,
@@ -242,9 +294,18 @@ struct Gemm2Scatter {
     using Epilogue = BlockwiseScatterEpilogue<
         NativeEpilogue, typename Mainloop::SharedStorage,
         mega_moe::detail::Bf16MoeScatter<>, Tile, kNumThreads, ScratchRows, N, ReuseScatterSmem>;
-    using Scheduler = ValidRowsPoolScheduler<N, K, BlockM, BlockN, Groups, Ranks, WarpSchedule>;
+    static_assert(!BalanceShortTails || (BlockM == 192 && BlockN == 256 && Groups == 12 &&
+                                        Ranks == 32 && MasterGroups == Groups && !WarpSchedule));
+    static constexpr int TailM = 64;
+    using TailBuilder = BuildLoop<cute::Shape<cute::Int<TailM>, cute::Int<BlockN>, cute::_128>,
+                                  cute::Shape<cute::Int<TailM / 4>, cute::Int<WarpN>, cute::_128>>;
+    using TailLoop = typename std::conditional_t<BalanceShortTails, TailBuilder, BuildLoop<Tile, Warp>>::CollectiveOp;
+    using PoolScheduler = ValidRowsPoolScheduler<N, K, BlockM, BlockN, Groups, Ranks, WarpSchedule>;
+    using Scheduler = std::conditional_t<BalanceShortTails,
+        BalancedTailScheduler<PoolScheduler, BlockM, TailM, Groups>, PoolScheduler>;
     using Kernel = CompletedScatterKernel<DeepGemmUniversal<
-        Shape<int, int, int, int>, Mainloop, Epilogue, Scheduler, false, false, true>>;
+        Shape<int, int, int, int>, Mainloop, Epilogue, Scheduler, false, false, true,
+        std::conditional_t<BalanceShortTails, TailLoop, void>>>;
 
 };
 
