@@ -89,6 +89,11 @@ static int check_k_grouped_args(const std::optional<std::vector<int>>& ks_cpu,
     return sum_k_if_ks_cpu_missing;
 }
 
+// Keep dispatchers and the launch guard in sync across extension versions.
+static bool supports_bf16_rounding_shape(int m, int n, int k) {
+    return n == 200704 && k == 4096 && (m == 32 || (128 <= m && m <= 256 && m % 16 == 0));
+}
+
 void bf16_gemm_nt(const torch::Tensor& a,
                   const torch::Tensor& b,
                   const torch::Tensor& d,
@@ -139,7 +144,7 @@ void bf16_gemm_nt(const torch::Tensor& a,
     const auto arch_major = device_runtime->get_arch_major();
     if (round_to_bf16) {
         TORCH_CHECK(arch_major == 8 && is_ppu1v5_device() &&
-                    (m == 32 || m == 128 || m == 256) && n == 200704 && k == 4096 &&
+                    supports_bf16_rounding_shape(m, n, k) &&
                     d.scalar_type() == torch::kFloat && !c.has_value() && !configs.has_value() &&
                     reinterpret_cast<uintptr_t>(d.data_ptr()) % 8 == 0,
                     "round_to_bf16 requires the validated M890P MiMo BF16 head with aligned FP32 output");
@@ -1995,6 +2000,9 @@ static void register_apis(pybind11::module_& m) {
     // BF16 GEMMs
     m.def("gemm_fp32_fp32_fp32_nt", &gemm_fp32_fp32_fp32_nt,
           py::arg("a"), py::arg("b"), py::arg("d"));
+    m.def("supports_bf16_rounding_shape", &supports_bf16_rounding_shape,
+          py::arg("m"), py::arg("n"), py::arg("k"),
+          "Check shape support for bf16_gemm_nt with round_to_bf16 on M890P.");
     m.def("bf16_gemm_nt", &bf16_gemm_nt, py::arg("a"), py::arg("b"), py::arg("d"),
           py::arg("c") = std::nullopt, py::arg("compiled_dims") = "nk", py::arg("configs") = std::nullopt,
           py::arg("round_to_bf16") = false);

@@ -46,6 +46,7 @@ from ._C import (
 # DeepGEMM Kernels
 from ._C import (
     # BF16 GEMMs
+    supports_bf16_rounding_shape,
     bf16_gemm_nt,
     bf16_gemm_nn,
     bf16_gemm_tn,

@@ -6,7 +6,15 @@ import torch
 import deep_gemm
 
 
-@pytest.mark.parametrize("rows", [32, 128, 256])
+def test_bf16_rounding_shape():
+    for m in range(300):
+        supported = m == 32 or m in range(128, 257, 16)
+        assert deep_gemm.supports_bf16_rounding_shape(m, 200704, 4096) == supported
+    assert not deep_gemm.supports_bf16_rounding_shape(160, 200032, 4096)
+    assert not deep_gemm.supports_bf16_rounding_shape(160, 200704, 2048)
+
+
+@pytest.mark.parametrize("rows", [32, *range(128, 257, 16)])
 @pytest.mark.parametrize("magnitude", [0.0, 1.0, 1e-20, 128.0])
 @torch.inference_mode()
 def test_bf16_rounded_fp32(rows, magnitude):

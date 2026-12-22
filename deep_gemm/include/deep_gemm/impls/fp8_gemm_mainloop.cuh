@@ -42,6 +42,7 @@ namespace deep_gemm {
 
   template <
     int KLoopUnroll,
+    int BPrefetchWarp,
     class Mainloop,
     class... Ts,
     class FrgTensorC,
@@ -130,10 +131,15 @@ namespace deep_gemm {
     Tensor tSFBgSFB = gmem_thr_copy_SFB.partition_S(gSFB);
     Tensor tSFBsSFB = gmem_thr_copy_SFB.partition_D(sSFB);
 
+    static_assert(BPrefetchWarp == 0 || BPrefetchWarp == 3 || BPrefetchWarp == 7);
+    constexpr bool DedicatedB = BPrefetchWarp != 0;
+    constexpr bool EarlyPrefetch = BPrefetchWarp == 3;
     auto copy_to_tsm = [&](auto producer_tag, int k_pipe_write, int k_idx) {
       constexpr int ProducerWarpIdx = decltype(producer_tag)::value;
       if constexpr (ProducerWarpIdx == 0) {
         copy(mainloop.gmem_tiled_copy_A, tAgA(_,_,_,k_idx), tAsA(_,_,_,k_pipe_write));
+      }
+      if constexpr (ProducerWarpIdx == BPrefetchWarp) {
         copy(mainloop.gmem_tiled_copy_B, tBgB(_,_,_,k_idx), tBsB(_,_,_,k_pipe_write));
       } else if constexpr (ProducerWarpIdx == 1 || ProducerWarpIdx == 2) {
         if constexpr (ProducerWarpIdx == 2) {
@@ -148,13 +154,15 @@ namespace deep_gemm {
     CUTLASS_PRAGMA_UNROLL
     for (int k_pipe = 0; k_pipe < DispatchPolicy::Stages-1; ++k_pipe) {
       if (k_tile_count > 0) {
-        // All three producers belong to physical group 0; preserve prologue dispatch.
+        // Prologue and steady state use the same producer warps in group 0.
         if (warp_idx == 0) {
           copy_to_tsm(Int<0>{}, k_pipe, *k_tile_iter);
         } else if (warp_idx == 1) {
           copy_to_tsm(Int<1>{}, k_pipe, *k_tile_iter);
         } else if (warp_idx == 2) {
           copy_to_tsm(Int<2>{}, k_pipe, *k_tile_iter);
+        } else if (DedicatedB && warp_idx == BPrefetchWarp) {
+          copy_to_tsm(Int<BPrefetchWarp>{}, k_pipe, *k_tile_iter);
         }
         ++k_tile_iter;
       }
@@ -332,17 +340,7 @@ namespace deep_gemm {
           copy(smem_tiled_copy_A, tCsA_p(_,_,k_block_next), tCrA_copy_view(_,_,k_block_next));
           copy(smem_tiled_copy_B, tCsB_p(_,_,k_block_next), tCrB_copy_view(_,_,k_block_next));
 
-          CUTLASS_PRAGMA_UNROLL
-          for (int k_loop = 0; k_loop < K_ATOM_PER_COPY; k_loop++) {
-            auto atom_idx = k_block * K_ATOM_PER_COPY + k_loop;
-            // Transform before compute
-            cute::transform(tCrA(_,_,atom_idx), TransformA{});
-            cute::transform(tCrB(_,_,atom_idx), TransformB{});
-            // gemm for one tiled_mma atom on K
-            cute::gemm(tiled_mma, tCrA(_,_,atom_idx), tCrB(_,_,atom_idx), accumulation());
-          }
-          // Issue the next tile after the first MMA block.
-          if (k_block == 0) {
+          auto issue_next_tile = [&]() {
             copy_to_tsm(producer_tag, smem_pipe_write, *k_tile_iter);
             cp_async_fence();
 
@@ -354,6 +352,22 @@ namespace deep_gemm {
             smem_pipe_write = smem_pipe_read;
             ++smem_pipe_read;
             smem_pipe_read = (smem_pipe_read == DispatchPolicy::Stages) ? 0 : smem_pipe_read;
+          };
+          // Only the BM160/192 tiles benefit from issuing before MMA.
+          if constexpr (EarlyPrefetch) {
+            if (k_block == 0) issue_next_tile();
+          }
+          CUTLASS_PRAGMA_UNROLL
+          for (int k_loop = 0; k_loop < K_ATOM_PER_COPY; k_loop++) {
+            auto atom_idx = k_block * K_ATOM_PER_COPY + k_loop;
+            // Transform before compute
+            cute::transform(tCrA(_,_,atom_idx), TransformA{});
+            cute::transform(tCrB(_,_,atom_idx), TransformB{});
+            // gemm for one tiled_mma atom on K
+            cute::gemm(tiled_mma, tCrA(_,_,atom_idx), tCrB(_,_,atom_idx), accumulation());
+          }
+          if constexpr (!EarlyPrefetch) {
+            if (k_block == 0) issue_next_tile();
           }
           if constexpr (ScaleKsPerTile > 1) {
             if (k_block_next % K_BLOCK_GROUP == 0) {    // ctaK = 256
@@ -384,10 +398,16 @@ namespace deep_gemm {
 
     // Select a producer role once, before entering the steady-state loop.
     switch (warp_idx) {
-      case 0: run_group(Int<0>{}, Int<0>{}); break;  // A/B
+      case 0: run_group(Int<0>{}, Int<0>{}); break;  // A, and B by default
       case 1: run_group(Int<0>{}, Int<1>{}); break;  // SFB
       case 2: run_group(Int<0>{}, Int<2>{}); break;  // SFA
-      default: run_non_producer(); break;
+      default:
+        if (DedicatedB && warp_idx == BPrefetchWarp) {
+          run_group(Int<0>{}, Int<BPrefetchWarp>{});
+        } else {
+          run_non_producer();
+        }
+        break;
     }
     if constexpr (WarpInterleaving) {
       if (warp_group_id == 0) {

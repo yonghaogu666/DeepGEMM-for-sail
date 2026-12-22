@@ -24,6 +24,20 @@ symlinks into any preinstalled wheel. Keep the size assertion enabled.
 Warm up the selected shapes before graph capture. No custom compiler wrapper
 or extra FP4 compiler flags are needed.
 
+## Dense FP8 attention projections
+
+On M890P the caller supplies the following FP8 tiles for MiMo Q-B
+(N32768, K1536) and O (N4096, K32768). All tiles use K128. Unrolling
+consecutive K iterations preserves the scale boundaries and accumulation order.
+
+| Projection | Input rows | Tile M × N | Warp M × N | Stages |
+| --- | --- | --- | --- | --- |
+| Q-B | 144 | 144 × 128 | 48 × 32 | 3 |
+| Q-B | 148–192, selected Verify4 graphs | 192 × 128 | 48 × 64 | 3 |
+| O | 144 | 144 × 128 | 48 × 32 | 4 |
+| O | 148–160, selected Verify4 graphs | 160 × 128 | 32 × 32 | 4 |
+| O | 176, 192 | 192 × 128 | 48 × 32 | 4 |
+
 ## Group-128 W4A8 MegaMoE
 
 DeepGEMM selects both tiles before allocating shared memory. The original MiMo
@@ -72,20 +86,22 @@ chunk with matching dimensions also qualifies. EP16 keeps its own profile.
   `pack_ihc_tf32_weights` for the packed projection path. Repack on weight
   changes. See the executable examples in the mega IHC tests.
 * `bf16_gemm_nt(..., round_to_bf16=True)` rounds the language-head result
-  to BF16 before writing FP32. It requires M in {32, 128, 256}, N=200704, K=4096,
-  aligned FP32 output, no addend and no custom tile. Ordinary GEMM calls
-  retain their original output behavior.
+  to BF16 before writing FP32. It requires M=32 or a multiple of 16 from
+  128 through 256, N=200704 and K=4096. Call
+  `supports_bf16_rounding_shape(m, n, k)` to check those dimensions.
+  The caller must also supply aligned FP32 output, no addend and no custom
+  tile. Ordinary GEMM calls retain their original output behavior.
 
 ## Regression checks
 
 Run from the repository root with the rebuilt package on M890P.
 
 ```bash
-python -m pytest -q tests/test_mega_ihc*.py tests/test_mimo_ihc_projection.py \
+python -m pytest -q tests/test_mega_ihc*.py tests/test_mimo_ihc_projection.py tests/test_mimo_lm_head.py \
     tests/test_w4a8_group_scales.py::test_group128_masked_padded_columns_graph
 ```
 
 For an integrated check, compare all target logits against a frozen reference
 with identical routing, inputs and KV contents on every rank. Check graph
-replay at both batch sizes. Enabling these APIs in a model requires the
+replay at each batch size. Enabling these APIs in a model requires the
 corresponding caller configuration in SGLang.

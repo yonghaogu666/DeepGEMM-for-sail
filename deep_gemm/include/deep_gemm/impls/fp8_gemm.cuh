@@ -108,17 +108,52 @@ public:
   static constexpr uint32_t NumMmaWarpGroups = 1;
   static constexpr uint32_t N_PREFETCH_CACHELINE = cute::ceil_div(TileScheduler::kNumGroups, 32); // numGroups * sizeof(int) / 128 Byte = cacheline
 
-  // Unroll consecutive K128 iterations only for the two measured O-projection
-  // tiles. Grouped GEMMs and replica weights keep their original schedule.
+  // Warp 0 issues A and normally B. The long-K O projection can overlap
+  // those copies by assigning B to a separate producer warp.
+  template <class Loop>
+  static constexpr int o_prefetch_warp() {
+    using Shape = typename Loop::TileShape;
+    using Grid = typename Loop::TiledMma::ThrLayoutVMNK;
+    if constexpr (TileScheduler::GEMM_TYPE != GemmType::Normal || kUseReplicaWeights ||
+                  TileScheduler::SHAPE_N != 4096 || TileScheduler::SHAPE_K != 32768 ||
+                  size<2>(Shape{}) != 128 || size<2>(Grid{}) != 4 || Loop::DispatchPolicy::Stages != 4)
+      return 0;
+    constexpr int m = size<0>(Shape{}), n = size<1>(Shape{});
+    if constexpr (m == 128 && n == 256 && size<1>(Grid{}) == 4)
+      return 7;
+    if constexpr (n == 128 && ((m == 160 && size<1>(Grid{}) == 5) ||
+                               (m == 192 && size<1>(Grid{}) == 4)))
+      return 3;
+    return 0;
+  }
+
+  // Keep K128 accumulation order. Only dense MiMo projection tiles
+  // with measured pipeline depths opt into the longer unrolled loops.
   static constexpr int select_fp8_k_loop_unroll() {
-    constexpr bool is_o_projection =
-        TileScheduler::GEMM_TYPE == GemmType::Normal && !kUseReplicaWeights &&
-        TileScheduler::SHAPE_N == 4096 && TileScheduler::SHAPE_K == 32768 &&
-        size<0>(TileShape{}) == 128 && size<2>(TileShape{}) == 128;
-    constexpr bool measured_tile =
-        (size<1>(TileShape{}) == 128 && DispatchPolicy::Stages == 5) ||
-        (size<1>(TileShape{}) == 256 && DispatchPolicy::Stages == 4);
-    return is_o_projection && measured_tile ? 2 : 1;
+    if constexpr (TileScheduler::GEMM_TYPE != GemmType::Normal || kUseReplicaWeights ||
+                  size<2>(TileShape{}) != 128)
+      return 1;
+
+    constexpr bool is_o = TileScheduler::SHAPE_N == 4096 && TileScheduler::SHAPE_K == 32768;
+    constexpr bool is_qb = TileScheduler::SHAPE_N == 32768 && TileScheduler::SHAPE_K == 1536;
+    constexpr int block_m = size<0>(TileShape{});
+    constexpr int block_n = size<1>(TileShape{});
+    constexpr int stages = DispatchPolicy::Stages;
+    if constexpr ((is_o || is_qb) && block_n == 128) {
+      using WarpGrid = typename TiledMma::ThrLayoutVMNK;
+      constexpr int warps_m = size<1>(WarpGrid{});
+      if constexpr (size<2>(WarpGrid{}) == 4) {
+        if constexpr (block_m == 144 && warps_m == 3) {
+          if constexpr (is_qb && stages == 3) return 2;
+          if constexpr (is_o && stages == 4) return 4;
+        }
+        if constexpr (block_m == 160 && warps_m == 5 && stages == 4) return 4;
+        if constexpr (block_m == 192 && warps_m == 4 && stages == 4) return 2;
+      }
+    }
+    constexpr bool o_tile = block_m == 128 &&
+        ((block_n == 128 && stages == 5) || (block_n == 256 && stages == 4));
+    return is_o && o_tile ? 2 : 1;
   }
 
   // Kernel level shared memory storage
@@ -380,7 +415,7 @@ public:
         clear(accum);
         auto k_iter = cute::make_coord_iterator(shape<2>(gA));
         int k_tiles = size<2>(gA);
-        fp8_gemm_mainloop<select_fp8_k_loop_unroll()>(
+        fp8_gemm_mainloop<select_fp8_k_loop_unroll(), o_prefetch_warp<Loop>()>(
           loop, inputs, accum, k_iter, k_tiles, thread_idx, smem_buf);
 
         auto out = params.epilogue;
