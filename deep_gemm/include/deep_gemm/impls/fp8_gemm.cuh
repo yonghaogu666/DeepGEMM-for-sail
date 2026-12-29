@@ -108,6 +108,10 @@ public:
   static constexpr uint32_t NumMmaWarpGroups = 1;
   static constexpr uint32_t N_PREFETCH_CACHELINE = cute::ceil_div(TileScheduler::kNumGroups, 32); // numGroups * sizeof(int) / 128 Byte = cacheline
 
+  static constexpr bool is_mimo_o_projection =
+      TileScheduler::SHAPE_N == 4096 &&
+      (TileScheduler::SHAPE_K == 32768 || TileScheduler::SHAPE_K == 65536);
+
   // Warp 0 issues A and normally B. The long-K O projection can overlap
   // those copies by assigning B to a separate producer warp.
   template <class Loop>
@@ -115,7 +119,7 @@ public:
     using Shape = typename Loop::TileShape;
     using Grid = typename Loop::TiledMma::ThrLayoutVMNK;
     if constexpr (TileScheduler::GEMM_TYPE != GemmType::Normal || kUseReplicaWeights ||
-                  TileScheduler::SHAPE_N != 4096 || TileScheduler::SHAPE_K != 32768 ||
+                  !is_mimo_o_projection ||
                   size<2>(Shape{}) != 128 || size<2>(Grid{}) != 4 || Loop::DispatchPolicy::Stages != 4)
       return 0;
     constexpr int m = size<0>(Shape{}), n = size<1>(Shape{});
@@ -134,18 +138,17 @@ public:
                   size<2>(TileShape{}) != 128)
       return 1;
 
-    constexpr bool is_o = TileScheduler::SHAPE_N == 4096 && TileScheduler::SHAPE_K == 32768;
     constexpr bool is_qb = TileScheduler::SHAPE_N == 32768 && TileScheduler::SHAPE_K == 1536;
     constexpr int block_m = size<0>(TileShape{});
     constexpr int block_n = size<1>(TileShape{});
     constexpr int stages = DispatchPolicy::Stages;
-    if constexpr ((is_o || is_qb) && block_n == 128) {
+    if constexpr ((is_mimo_o_projection || is_qb) && block_n == 128) {
       using WarpGrid = typename TiledMma::ThrLayoutVMNK;
       constexpr int warps_m = size<1>(WarpGrid{});
       if constexpr (size<2>(WarpGrid{}) == 4) {
         if constexpr (block_m == 144 && warps_m == 3) {
           if constexpr (is_qb && stages == 3) return 2;
-          if constexpr (is_o && stages == 4) return 4;
+          if constexpr (is_mimo_o_projection && stages == 4) return 4;
         }
         if constexpr (block_m == 160 && warps_m == 5 && stages == 4) return 4;
         if constexpr (block_m == 192 && warps_m == 4 && stages == 4) return 2;
@@ -153,7 +156,7 @@ public:
     }
     constexpr bool o_tile = block_m == 128 &&
         ((block_n == 128 && stages == 5) || (block_n == 256 && stages == 4));
-    return is_o && o_tile ? 2 : 1;
+    return is_mimo_o_projection && o_tile ? 2 : 1;
   }
 
   // Kernel level shared memory storage

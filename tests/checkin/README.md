@@ -95,7 +95,8 @@ The unified entry point calls `test_activation.py` and `test_fp4_core.py` direct
   nonmonotonic contexts, both head counts and multi-cluster KV reuse. Cases
   without varlen fields retain the legacy independent-query metadata path.
 - FP8 H8 check-in covers D64/D128 with compressed non-paged output and paged
-  S=1/3. Daily attention tests extend coverage to S=1–6, page32/64/128,
+  S=1/3. FP8 H16 D128 covers compressed non-paged output and S=1/4/8.
+  Daily attention tests also cover H8 S=1–6, page32/64/128,
   empty/unordered lengths, pipeline boundaries and graph replay.
   Multi-GiB address stress tests run only with
   `DG_TEST_LARGE_ADDRESSES=1 python tests/test_attention.py`.

@@ -330,9 +330,10 @@ static void launch_paged_mqa_logits(const std::string& include_header, const std
         const int block_n = plan.mma.query_tiles * plan.mma.num_heads;
         printf("ThreadblockShape[%d, %d], WarpShape[%d, %d], kNumQStages:%d, kNumKVStages:%d\n", block_kv,
                block_n, tile.warp_kv, plan.mma.num_heads, tile.stage_q, tile.stage_k);
-        if (num_heads == 8) {
-            printf("H8 query pairing: 2 queries per N16 tile, independent query lengths\n");
-            printf("H8 KV path: %s, K scale load: %s\n", tile.stage_k == 1 ? "single tile" : "pipeline",
+        if (num_heads == 8 or num_heads == 16) {
+            printf("H%d: %d queries per N%d warp tile, independent query lengths\n",
+                   num_heads, plan.mma.num_heads / num_heads, plan.mma.num_heads);
+            printf("KV path: %s, K scale load: %s\n", tile.stage_k == 1 ? "single tile" : "pipeline",
                    tile.direct_k_scale ? "global" : "shared");
         }
         printf("num_sms:%d, max_blocks_per_cu:%d, threadblock_count:%d, num_threads:%d, scheduled_blocks_per_cu:%d\n",
@@ -342,9 +343,9 @@ static void launch_paged_mqa_logits(const std::string& include_header, const std
         if (grouped)
             printf("schedule:request_grouped, block_q:%d\n", next_n);
         // The resolved plan may intentionally schedule fewer blocks than the
-        // kernel's maximum residency (H8 uses one cap across all S=1-6 tiles).
-        if (num_heads == 8 && num_blocks < num_sms * tile.tb_per_cu) {
-            printf("H8 capacity limit: launched %d of %d metadata workers\n", num_blocks, num_sms * tile.tb_per_cu);
+        // kernel's maximum residency.
+        if ((num_heads == 8 || num_heads == 16) && num_blocks < num_sms * tile.tb_per_cu) {
+            printf("H%d capacity limit: launched %d of %d metadata workers\n", num_heads, num_blocks, num_sms * tile.tb_per_cu);
         } else if (num_sms * tile.tb_per_cu != num_blocks) {
             printf("Warning: num_blocks(%d) differs from metadata plan: num_sms(%d) * scheduled_blocks_per_cu(%d) = %d\n",
                    num_blocks, num_sms, tile.tb_per_cu, num_sms * tile.tb_per_cu);
@@ -463,6 +464,9 @@ static torch::Tensor paged_mqa_logits(const torch::Tensor& q, const torch::Tenso
         next_n, page_kv, num_heads, head_dim, static_cast<int>(q.element_size()),
         batch_size, max_context_len, schedule_meta_size - 1, grouped);
     const auto& tile = plan.tile;
+    if (num_heads == 16 && next_n == 8)
+        TORCH_CHECK(schedule_meta_size == get_num_sms() * tile.tb_per_cu + 1,
+                    "H16 Verify8 requires fresh metadata for the current CU count and query width");
     if (is_fp4)
         TORCH_CHECK((schedule_meta_size - (grouped ? batch_size : 0)) ==
                      get_num_sms() * tile.tb_per_cu + 1,

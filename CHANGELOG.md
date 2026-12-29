@@ -4,6 +4,16 @@ This document records user-visible changes for formal DeepGEMM-for-sail releases
 
 DeepGEMM-for-sail maintains its release identifiers independently of the upstream [DeepGEMM](https://github.com/deepseek-ai/DeepGEMM) project.
 
+## Unreleased
+
+### Added
+
+- M890 FP8 H16 D128 support in `fp8_mqa_logits`, `fp8_paged_mqa_logits`
+  and `get_paged_mqa_logits_metadata`. One N16 tile covers a query without
+  zero-padded heads. Up to eight queries per request share one page-table
+  row and retain independent valid lengths. Verify4 and Verify8 reuse
+  each KV tile across query pairs.
+
 ## 1.1.0+v1.1.0
 
 ### Fixed

@@ -109,6 +109,9 @@ struct PagedMmaGeometry {
 };
 
 static PagedMmaGeometry get_paged_mma_geometry(int next_n, int num_heads) {
+    // Verify4 and Verify8 pack two independent H16 queries per N32 warp.
+    if (num_heads == 16 && (next_n == 4 || next_n == 8))
+        return {next_n / 2, 32};
     // Match the device's N16 packing for H4/H8, including an odd query tail.
     const int mma_heads = std::max(16, num_heads);
     return {ceil_div(next_n, mma_heads / num_heads), mma_heads};
@@ -129,6 +132,9 @@ struct PagedMetadataConfig {
     bool grouped = false;
     int block_q = 1;
 };
+
+// The metadata scan uses one shared-memory word per request.
+constexpr int kMaxPagedMetadataRows = 65536;
 
 // Fixed M890 FP4 DSA grouped plan, resolved on the host and passed to JIT kernels.
 // Query capacity is independent of the number of valid rows in a request.
@@ -190,6 +196,18 @@ static int get_paged_num_threads(const PagedLaunchPlan& plan) {
 static PagedTile get_paged_mqa_logits_tile(const PagedMmaGeometry& mma, int page_kv,
                                           int num_heads, int head_dim, int datasize) {
     DG_HOST_ASSERT(page_kv == 32 or (page_kv > 0 and page_kv % 64 == 0));
+    if (num_heads == 16) {
+        if (mma.num_heads == 32) {
+            // Two M32 warps per query pair. Verify4 uses 128 threads and
+            // three KV stages. Verify8 doubles the threads and Q storage,
+            // so use two KV stages to keep the same shared memory footprint.
+            if (mma.query_tiles == 2)
+                return {1, 3, 64, 32, false, 6};
+            return {1, 2, 64, 32, false, 4};
+        }
+        // Keep the other widths at or below 256 threads.
+        return {1, 3, 64, mma.query_tiles > 4 ? 64 : 32, false, 8};
+    }
     if (num_heads == 8) {
         // Pack two H8 queries per N16 warp tile, including an odd-query tail.
         // A single 64-key group halves K shared storage and uses 64/128/192
@@ -300,8 +318,8 @@ static PagedMetadataConfig get_paged_mqa_logits_metadata_config(
                 static_cast<int>(FP4PagedVarlenConfig::kQueryHeadRows / num_heads)};
     PagedMetadataConfig config{tile.split_kv, num_sms * tile.tb_per_cu,
                                std::min(batch_size, 1024), batch_size * 4, false};
-    if (num_heads == 8) {
-        // Scan B requests and emit worker_count+1 boundaries. Small batches
+    if (num_heads == 8 or num_heads == 16) {
+        // Scan the requests and emit worker_count+1 boundaries. Small batches
         // must not serialize the boundary searches in just a few threads.
         config.num_threads = align(std::min(1024, std::max(batch_size, config.num_workers + 1)), 32);
         config.use_max_context_len = true;
@@ -319,18 +337,15 @@ static PagedLaunchPlan get_paged_mqa_logits_launch_plan(
     // Grouped metadata appends one descriptor row per public query row.
     PagedLaunchPlan plan{tile, metadata_workers - (grouped ? batch_size : 0), mma,
                          max_context_len, kernel_next_n, grouped};
-    if (num_heads != 8 || batch_size <= 0 || max_context_len <= 0)
+    if ((num_heads != 8 && num_heads != 16) || batch_size <= 0 || max_context_len <= 0)
         return plan;
-    // The caller guarantees 0 <= every query length <= max_context_len.
-    // This bounds T KV tasks without reading GPU lengths. Metadata assigns
-    // at most ceil(T / metadata_workers) tasks to each worker, and inactive
-    // workers form a suffix when T < metadata_workers.
-    const int64_t max_tasks = static_cast<int64_t>(batch_size) *
+    // The capacity bounds the number of tiles without reading GPU lengths.
+    const int64_t request_tiles = static_cast<int64_t>(batch_size) *
         ceil_div(static_cast<int64_t>(max_context_len), static_cast<int64_t>(tile.split_kv));
-    plan.num_blocks = static_cast<int>(std::min<int64_t>(metadata_workers, max_tasks));
-    if (max_tasks <= metadata_workers) {
+    plan.num_blocks = static_cast<int>(std::min<int64_t>(metadata_workers, request_tiles));
+    if (request_tiles <= metadata_workers) {
         // Every active worker has exactly one KV tile; no ring or lookahead is
-        // needed. Keep the same metadata split and worker capacity.
+        // needed. The metadata allocation remains unchanged.
         plan.tile.stage_k = 1;
         plan.tile.direct_k_scale = false;
     }
@@ -497,23 +512,43 @@ static MqaLogitsConfig get_fp4_avg_configs(int seq_len_q, int seq_len_k,
     return config;
 }
 
-// H8 uses compact query tails and a separate long-window output schedule.
-static MqaLogitsConfig get_h8_mqa_logits_config(int seq_len_q, int seq_len_k,
-                                              int num_sms, int max_seqlen_k) {
-    // Compact query tails while retaining two H8 queries per N16 warp.
-    // Once there are enough Q rows, widen reuse of K; the 512-thread
-    // tile uses the existing warp-interleaved pipeline.
+// N16 holds two H8 queries or one H16 query.
+static MqaLogitsConfig get_small_head_mqa_config(int num_heads, int seq_len_q, int seq_len_k,
+                                                 int num_sms, int max_seqlen_k) {
     // A large KV pool with few queries per output window suggests short
     // independent ranges. A narrower Q tile limits their union. This is
     // only a cost heuristic; GPU starts/ends always define valid work.
     const bool narrow_q = max_seqlen_k > 0 && seq_len_k > max_seqlen_k &&
         static_cast<int64_t>(seq_len_q) * max_seqlen_k < 6LL * seq_len_k;
-    const bool wide_q = !narrow_q && seq_len_q >= 8 * num_sms;
-    int block_q = 8;
-    if (seq_len_q <= 2) block_q = 2;
-    else if (seq_len_q <= 4 || narrow_q) block_q = 4;
-    else if (wide_q) block_q = 16;
-    MqaLogitsConfig config{block_q, block_q * 8, wide_q ? 128 : 64, 16, wide_q ? 64 : 32, 1, 3};
+    if (num_heads == 16 && !narrow_q && seq_len_q >= 5 * num_sms) {
+        const int span = max_seqlen_k > 0 ? std::min(seq_len_k, max_seqlen_k) : seq_len_k;
+        // Keep the four-query tile when the KV range is too short to
+        // amortize loading Q again for each independent column partition.
+        if (span < 8192)
+            return {4, 64, 128, 16, 32, 1, 4};
+
+        // An M32/N32 warp reuses one K fragment for two H16 queries.
+        // Large batches of Q tiles already balance the work over the CUs.
+        MqaLogitsConfig config{8, 128, 128, 32, 32, 1, 2};
+        if (seq_len_q <= span / 4 || seq_len_q < 32 * num_sms) {
+            // Two resident blocks per CU on M890P. A fourth partition
+            // avoids a nearly empty last wave with three partitions.
+            const int wave = 2 * num_sms;
+            const int tail = (3 * ceil_div(seq_len_q, config.block_q)) % wave;
+            config.kv_partitions = tail > 0 && tail <= wave / 3 ? 4 : 3;
+            config.schedule = MqaLogitsSchedule::QKVTiles;
+        }
+        return config;
+    }
+
+    const bool wide_q = num_heads == 8 && !narrow_q && seq_len_q >= 8 * num_sms;
+    const int queries_per_warp = 16 / num_heads;
+    int q_warps = wide_q ? 8 : 4;
+    if (seq_len_q <= queries_per_warp)
+        q_warps = 1;
+    else if (seq_len_q <= 2 * queries_per_warp || narrow_q)
+        q_warps = 2;
+    MqaLogitsConfig config{q_warps * queries_per_warp, q_warps * 16, wide_q ? 128 : 64, 16, wide_q ? 64 : 32, 1, 3};
     config.schedule = MqaLogitsSchedule::QKVTiles;
     // Shorter independent Q/K tasks reduce the persistent workers' final
     // wave imbalance. Retain long K runs for short windows, where Q loads
@@ -546,8 +581,8 @@ static MqaLogitsConfig get_best_configs(torch::ScalarType qk_dtype, int seq_len_
         return get_fp8_avg_configs(logits_dtype);
     }
 
-    if (num_heads == 8)
-        return get_h8_mqa_logits_config(seq_len_q, seq_len_k, num_sms, max_seqlen_k);
+    if (num_heads == 8 or num_heads == 16)
+        return get_small_head_mqa_config(num_heads, seq_len_q, seq_len_k, num_sms, max_seqlen_k);
 
     MqaLogitsConfig config{};
     config.m_block_group = logits_dtype == torch::kBFloat16 ? 1 : 0;

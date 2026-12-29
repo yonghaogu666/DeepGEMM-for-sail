@@ -11,7 +11,7 @@ The weighted MXFP4 entry points do not silently quantize FP8 inputs.
 
 | Family | Weights | Logits | Paged next_n |
 | --- | --- | --- | --- |
-| Legacy FP8 | FP32 | FP32 | 1; H8: 1–6 |
+| Legacy FP8 | FP32 | FP32 | H8 1–6, H16 D128 1–8, otherwise 1 |
 | Legacy INT8 (810E only) | FP32 or BF16 | Same dtype as weights | 1 |
 | MXFP4 weighted | BF16 | BF16 | 1 |
 | Sparse INT8 / MXFP4 | BF16 | Fixed BF16 | 1 (flatten multiple Q per request) |
@@ -39,12 +39,12 @@ packed tensor dimension of 64. All other head dimensions are unsupported and rej
 | API | Format / device | Logical head_dim | num_heads |
 | --- | --- | --- | --- |
 | `get_mqa_logits_metadata` | Compatibility stub | Not inspected | Ignored |
-| `fp8_mqa_logits` | FP8 / M890 | 64, 128 | 8, 32, 64 |
+| `fp8_mqa_logits` | FP8 / M890 | 64, 128 | 8, 16 (D128 only), 32, 64 |
 | `int8_mqa_logits` | INT8 / 810E only | 64, 128 | 32, 64 |
 | `fp8_fp4_mqa_logits` | MXFP4 / M890 | 128 | 32, 64 |
-| `get_paged_mqa_logits_metadata` | FP8 / M890; INT8 / 810E | 64, 128 | DSA: 32, 64; FP8: 8; AVG: 4 (FP8 only) |
+| `get_paged_mqa_logits_metadata` | FP8 / M890; INT8 / 810E | 64, 128 | DSA: 32, 64; FP8: 8, 16 (D128 only); AVG: 4 (FP8 only) |
 | `get_paged_mqa_logits_metadata` | MXFP4 / M890 | 128 | DSA: 32, 64; AVG: 4 |
-| `fp8_paged_mqa_logits` | FP8 / M890 | 64, 128 | 8, 32, 64 |
+| `fp8_paged_mqa_logits` | FP8 / M890 | 64, 128 | 8, 16 (D128 only), 32, 64 |
 | `int8_paged_mqa_logits` | INT8 / 810E only | 64, 128 | 32, 64 |
 | `fp8_fp4_paged_mqa_logits` | MXFP4 / M890 | 128 | 32, 64 |
 | `get_sparse_mqa_logits_metadata` | INT8 / 810E; MXFP4 / M890 | Fixed 128; no D argument | Fixed 32; no H argument |
@@ -60,8 +60,9 @@ packed tensor dimension of 64. All other head dimensions are unsupported and rej
 | `fp8_fp4_paged_mqa_avg_logits` | MXFP4 / M890 | 128 | 4 |
 
 Host checks and explicit paged metadata enforce the table's limits.
-H8 is available only for weighted FP8 on M890, with native eight-head
-inputs and no H64 padding. 810E has no AVG indexer support.
+H8 and H16 are available only for weighted FP8 on M890. Each N16 tile
+covers two H8 queries or one H16 query. Pass the actual number of heads
+in Q, weights and metadata. 810E has no AVG indexer support.
 The dense metadata stub performs no validation. Sparse metadata has no D/H
 arguments and targets its fixed-layout compute APIs.
 
@@ -102,8 +103,12 @@ quantization scales into weights before calling the INT8 API. Return row stride 
 logical shape does not include allocation padding.
 
 FP8 uses signed FP32 weights, including Q quantization scales, and FP32
-accumulation for weighted-ReLU logits. H8 empty or reversed windows select
-no keys; graph replay reads the current inputs and bounds.
+accumulation for weighted-ReLU logits. H8 and H16 empty or reversed windows select
+no keys. Graph replay reads the current inputs and bounds. For long H16 ranges,
+a warp can process two queries against the same K tile with separate weights and
+head reductions. Independent column partitions write directly into the output.
+For full output, always mask columns outside each valid interval, including
+the unused columns of the last tile.
 
 `get_mqa_logits_metadata(ks,ke,num_kv_tokens,num_heads)` is a compatibility
 stub returning `None`. It performs no metadata generation or argument
@@ -114,8 +119,8 @@ uses the explicitly supplied `cu_seq_len_k_start` / `cu_seq_len_k_end`.
 
 Weighted paged Q has shape `[B,S,H,D_storage]`, context lengths are contiguous
 int32 `[B,S]`, weights are `[B*S,H]`, and block tables are int32 `[B,max_pages]`
-with unit column stride. M890 FP8 H8 supports S=1–6; other weighted calls
-require S=1. Logits have shape `[B*S,max_context_len]`, flattened in
+with unit column stride. M890 FP8 supports S=1–6 for H8 and S=1–8 for H16 D128.
+Other weighted calls require S=1. Logits have shape `[B*S,max_context_len]`, flattened in
 batch/token order. INT8 and FP8 take Q directly; MXFP4 takes
 `(packed_values, int32_scales[B,1,H])`.
 
@@ -145,14 +150,31 @@ The `None` default is retained for argument ordering and is rejected.
 
 Metadata must match the current lengths, query geometry, page size and
 configured CU count. Regenerate it when those inputs change, including
-inside graph capture. FP8 H8 schedules the maximum length within each
-request, so query lengths may be unordered. Entirely empty H8 requests
-skip page-table, K and scale reads.
+inside graph capture. For FP8 H8 and H16, lengths may be unordered.
+H16 Verify4 and Verify8 schedule one KV range per request using the longest
+query. Each warp reuses K for two queries with independent weights, lengths
+and output rows. The block shares a 64-key tile and its scales across all
+query pairs. Empty requests skip page-table and KV reads. When the output
+capacity fits one tile per worker, both widths map blocks directly to
+request and tile indices.
+
+For Verify8, if every request assigned to a persistent block has an empty
+first or second half, the block processes only the live half of each
+request. The choice is made on device at replay time. Query and output
+strides stay unchanged.
+Do not expand the table or flatten Q. For example, use `S=4` or `S=8` with Q shaped `[B,S,16,128]`
+and FP32 weights shaped `[B*S,16]` for H16 verification.
+
+On M890, H16 Verify4 and Verify8 can produce a different metadata shape
+from single-query decode. When refreshing metadata outside a CUDA graph,
+keep a fixed-address tensor for each captured query width and head count.
+Build it with the matching `metadata_extra` and update it in place before
+replay. Recapture graphs after changing the scheduler or CU count.
 
 ```python
 meta = deep_gemm.get_paged_mqa_logits_metadata(
     lengths, page_size, deep_gemm.get_num_sms(),
-    metadata_extra=(S, 8, D, torch.float8_e4m3fn))
+    metadata_extra=(S, 16, 128, torch.float8_e4m3fn))
 logits = deep_gemm.fp8_paged_mqa_logits(
     q, cache, weights, lengths, block_table, meta, max_context_len)
 ```
@@ -589,7 +611,7 @@ all formats, including MXFP4. Do not pass packed D // 2.** Metadata generation
 and execution must use matching query configurations, page sizes and SM counts.
 The tuple can be constructed from runtime configuration before Q exists:
 
-- `N`: future Q's query count; 1–6 for AVG or M890 FP8 H8, otherwise 1.
+- `N`: future Q's query count, 1–8 for M890 FP8 H16 D128, 1–6 for AVG or M890 FP8 H8, otherwise 1.
 - `H`: the actual head count for DSA, and 4 for AVG.
 - `D`: logical head dimension; MXFP4 D128 uses 128, even though its packed
   Q tensor has last dimension 64.
@@ -607,6 +629,7 @@ Passing `torch.int8` to metadata on M890 does not enable INT8 computation.
 | --- | --- | --- | --- |
 | 810E INT8 DSA | `torch.int8` | `(1,H,128,torch.int8)` | 128 |
 | M890 FP8 H8 DSA | `torch.float8_e4m3fn` | `(N,8,128,torch.float8_e4m3fn)` | 128 |
+| M890 FP8 H16 DSA | `torch.float8_e4m3fn` | `(N,16,128,torch.float8_e4m3fn)` | 128 |
 | M890 FP8 H32/H64 DSA | `torch.float8_e4m3fn` | `(1,H,128,torch.float8_e4m3fn)` | 128 |
 | M890 MXFP4 DSA | `torch.int8` | `(1,H,128,torch.int8)` | 64 |
 | M890 FP8 AVG | `torch.float8_e4m3fn` | `(N,4,128,torch.float8_e4m3fn)` | 128 |

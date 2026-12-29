@@ -202,38 +202,57 @@ void float_epilogue_reduce_tCrW(const AccTensor& accum, int m,
 // Non-FP4 float epilogue reduce: weight access via weights[] array with arch branching
 template <typename AccTensor, typename ElementLogits>
 __forceinline__ __device__
-void float_epilogue_reduce_weights(const AccTensor& accum, int m,
-                                    ElementLogits* weights,
-                                    float& v_0, float& v_1) {
-    auto transform = [&](uint32_t j, uint32_t n) {
+void accumulate_weighted_n16(const AccTensor& accum, int m, int n,
+                             ElementLogits* weights, float& v_0, float& v_1) {
+    auto transform = [&](uint32_t j) {
 #if __HGGC_ARCH__ == 150
         return fmaxf(accum(j, m, n), 0) * weights[n * 4 + (j / 4) * 2 + (j & 1)];
 #else
         return fmaxf(accum(j, m, n), 0) * weights[n * 4 + j % 4];
 #endif
     };
+#if __HGGC_ARCH__ == 150
+    v_0 += transform(0);
+    v_0 += transform(1);
+    v_1 += transform(2);
+    v_1 += transform(3);
+    v_0 += transform(4);
+    v_0 += transform(5);
+    v_1 += transform(6);
+    v_1 += transform(7);
+#else
+    v_0 += transform(0);
+    v_0 += transform(1);
+    v_0 += transform(2);
+    v_0 += transform(3);
+    v_1 += transform(4);
+    v_1 += transform(5);
+    v_1 += transform(6);
+    v_1 += transform(7);
+#endif
+}
+
+// H16 uses one N16 fragment per query. Even lanes own the low KV
+// row, odd lanes the high row. Keep the XOR-1, XOR-2 reduction order.
+template <typename AccTensor>
+__forceinline__ __device__
+float reduce_weighted_h16_output(const AccTensor& accum, int m, int n, float* weights, bool high) {
+    float lo = 0, hi = 0;
+    accumulate_weighted_n16(accum, m, n, weights, lo, hi);
+    const float peer = __shfl_xor_sync(0xffffffffu, high ? lo : hi, 1);
+    const float pair = (high ? hi : lo) + peer;
+    return pair + __shfl_xor_sync(0xffffffffu, pair, 2);
+}
+
+template <typename AccTensor, typename ElementLogits>
+__forceinline__ __device__
+void float_epilogue_reduce_weights(const AccTensor& accum, int m,
+                                    ElementLogits* weights,
+                                    float& v_0, float& v_1) {
     v_0 = 0; v_1 = 0;
     #pragma unroll
     for (uint32_t n = 0; n < cute::size<2>(accum); ++n) {
-#if __HGGC_ARCH__ == 150
-        v_0 += transform(0, n);
-        v_0 += transform(1, n);
-        v_1 += transform(2, n);
-        v_1 += transform(3, n);
-        v_0 += transform(4, n);
-        v_0 += transform(5, n);
-        v_1 += transform(6, n);
-        v_1 += transform(7, n);
-#else
-        v_0 += transform(0, n);
-        v_0 += transform(1, n);
-        v_0 += transform(2, n);
-        v_0 += transform(3, n);
-        v_1 += transform(4, n);
-        v_1 += transform(5, n);
-        v_1 += transform(6, n);
-        v_1 += transform(7, n);
-#endif
+        accumulate_weighted_n16(accum, m, n, weights, v_0, v_1);
     }
 }
 

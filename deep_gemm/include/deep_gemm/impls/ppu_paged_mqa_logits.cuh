@@ -14,7 +14,7 @@ template <typename ElementQK, typename ElementAcc, typename ElementLogits, typen
           uint32_t kNumQStages, uint32_t kNumKVStages,
           bool SPLIT_MBLOCK = false,
           uint32_t kScaleMode = deep_gemm::kScaleModeWeights,
-          bool kDirectScale = false>
+          bool kDirectScale = false, bool kHalfTile = false>
 class PPUPagedMqaLogits {
 public:
     static_assert(PAGE_KV == 32 || (PAGE_KV > 0 && PAGE_KV % BLOCK_KV == 0),
@@ -23,26 +23,29 @@ public:
   // Avg variant (kScaleMode = kScaleModeUnity): no per-head weights,
   // logits = sum_h(relu(qk)) * k_scale / sqrt(kHeadDim)
   static constexpr float kInvSqrtHeadDim = kHeadDim == 32 ? 0x1.6a09e6p-3f : (kHeadDim == 64 ? 0x1p-3f : 0x1.6a09e6p-4f);
-  // N16 packs four H4 AVG tokens or two H8 weighted tokens. Round odd
-  // query tails up to a whole tile; the Q/weight copies zero-fill pad rows.
-  static constexpr uint32_t kMMANumHeads = kNumHeads == 4 || kNumHeads == 8 ? 16 : kNumHeads;
+  // N16 holds four H4 or two H8 queries. H16 Verify4/8 pairs two
+  // queries in N32 so that they can reuse K without sharing a reduction.
+  static constexpr bool kVerify8H16 = kNumHeads == 16 && kNextN == 8;
+  static constexpr bool kPairedH16 = kNumHeads == 16 && (kNextN == 4 || kNextN == 8);
+  // A half tile changes the data loaded, never the request or logits stride.
+  static_assert(!kHalfTile || (kVerify8H16 && kNumKVStages == 3 && WARP_KV == 16));
+  static constexpr int kTileQueries = kHalfTile ? kNextN / 2 : kNextN;
+  static constexpr uint32_t kMMANumHeads = kPairedH16 ? 32 : (kNumHeads == 4 || kNumHeads == 8 ? 16 : kNumHeads);
   static constexpr int kQueriesPerWarp = kMMANumHeads / kNumHeads;
   static constexpr int BLOCK_M = BLOCK_KV;
-  static constexpr int BLOCK_N = ((kNextN + kQueriesPerWarp - 1) / kQueriesPerWarp) * kMMANumHeads;
+  static constexpr int BLOCK_N = ((kTileQueries + kQueriesPerWarp - 1) / kQueriesPerWarp) * kMMANumHeads;
   static constexpr int BLOCK_K = kHeadDim;
   static constexpr int WARP_M = WARP_KV;
   static constexpr int WARP_N = kMMANumHeads;
 
-  static constexpr int BLOCK_Q = kNextN;
-  static constexpr int WARP_Q = kQueriesPerWarp;
-  // The host selects one stage only when the capacity bounds each worker to
-  // one tile; all other workloads retain the shared three-stage mainloop.
-  static constexpr bool kSingleKVTile = kNumHeads == 8 && kNumKVStages == 1;
+  // A single stage is sufficient when each worker has at most one KV tile.
+  static constexpr bool kSmallHeads = kNumHeads == 8 || kNumHeads == 16;
+  static constexpr bool kSingleKVTile = kSmallHeads && kNumKVStages == 1;
   static_assert(!kDirectScale || (kNumHeads == 8 && PAGE_KV >= BLOCK_KV && !kSingleKVTile),
                 "direct scales require pipelined H8 with page size >= compute tile");
-  // 4-head avg tile: parity-split epilogue, each lane loads/stores only its own
-  // kv row half (see operator()). Applies to both float and bf16 logits
-  static constexpr bool kWq4 = WARP_Q == 4;
+  // For H4 AVG and paired H16, lane parity selects the KV row to scale and store.
+  static constexpr bool kWq4 = kQueriesPerWarp == 4;
+  static constexpr bool kParityScale = kWq4 || kPairedH16;
   static constexpr int kNumMathWarpGroups = SPLIT_KV / BLOCK_KV;
 
   using StrideAB = Stride<Int<BLOCK_K>, _1>;
@@ -71,7 +74,6 @@ public:
       _32
     >;
   using TiledMma = TiledMMA<MMA_Atom<MmaInst>, Layout<Shape<WarpIterM, WarpIterN, _1>>, PermutationMNK>;
-
 
   static constexpr int MaxThreadsPerBlock = kNumMathWarpGroups * size(TiledMma{});
   static constexpr int WarpOnGroup = size(TiledMma{}) / 32;
@@ -140,8 +142,9 @@ public:
   using StrideSFA = Stride<Int<CTA_M>, _1>;
   using StrideSFB = Stride<Int<CTA_N>, _1>;
 
-  static_assert(kNumQStages <= 2 && (kSingleKVTile || kNumKVStages >= 3), "q_stage <= 2 and kv_stage >= 3 unless single-tile H8");
-  static_assert(!kSingleKVTile || kNumMathWarpGroups == 1, "single-tile H8 requires one KV group");
+  static_assert(kNumQStages <= 2 && (kSingleKVTile || kNumKVStages >= (kVerify8H16 ? 2 : 3)),
+                "Only H16 Verify8 supports the double-buffered KV pipeline");
+  static_assert(!kSingleKVTile || kNumMathWarpGroups == 1, "single-tile H8/H16 requires one KV group");
 
   // Kernel level shared memory storage
   struct SharedStorage {
@@ -194,8 +197,9 @@ public:
         nullptr, 1, CTA_N, StrideSFB{});
   };
 
+  template <typename KernelParams>
   CUTLASS_DEVICE auto
-  load_init(Params const& params) {
+  load_init(KernelParams const& params) {
     // load init A
     Tensor mA_mk = make_tensor(make_gmem_ptr(params.ptr_k), Shape<Int<CTA_M>, Int<CTA_K>>{}, StrideAB{});  // (m,k)
     Tensor mA_mk_mix = make_mix_tensor_like(mA_mk);                                                          // (m,k)
@@ -206,7 +210,7 @@ public:
     Tensor mB_nk_mix = make_mix_tensor_like(mB_nk);                                                          // (n,k)
     Tensor gB = local_tile(mB_nk_mix, TileShape{}, make_coord(0, _, 0), Step<X, _1, _1>{});                  // (BLK_N,BLK_K,k)
 
-    // // load init scale A/B
+    // Initialize scale tensors for A and B.
     Tensor mSFA_m = make_tensor(make_gmem_ptr(params.k_scales), Shape<_1, Int<CTA_M>>{}, StrideSFA{});
     Tensor mSFA_m_mix = make_mix_tensor_like(mSFA_m);
     Tensor gSFA = local_tile(mSFA_m_mix, Shape<_1, Int<CTA_M>>{}, make_coord(_, 0));
@@ -218,9 +222,55 @@ public:
     return cute::make_tuple(gA, gB, gSFA, gSFB);
   }
 
+  CUTLASS_DEVICE static bool half_active(const uint32_t* lengths) {
+    return (__ldg(lengths) | __ldg(lengths + 1) | __ldg(lengths + 2) | __ldg(lengths + 3)) != 0;
+  }
+
+  // A persistent CTA may cross requests. All of them must fit a half
+  // tile, but the live half may change when the CTA advances.
+  CUTLASS_DEVICE static bool can_use_half_tile(Params const& params) {
+    const auto* cuts = reinterpret_cast<const uint2*>(params.schedule_meta);
+    const auto begin = __ldg(cuts + blockIdx.x);
+    const auto end = __ldg(cuts + blockIdx.x + 1);
+    const uint32_t limit = end.x + (end.y != 0);
+    // Cover long runs of empty requests without serializing on every row.
+    const uint32_t lane = threadIdx.x % 32;
+    for (uint32_t base = begin.x; base < limit; base += 32) {
+        const uint32_t row = base + lane;
+        bool needs_both = false;
+        if (row < limit) {
+            const auto* lengths = params.context_lens + row * kNextN;
+            needs_both = half_active(lengths) && half_active(lengths + kNextN / 2);
+        }
+        if (__ballot_sync(0xffffffffu, needs_both))
+            return false;
+    }
+    return true;
+  }
+
   CUTLASS_DEVICE
   void
   operator()(Params const& params, char* smem_buf) {
+    if constexpr (kVerify8H16 && !kSingleKVTile && !kHalfTile) {
+        // Four queries free exactly one KV stage. M16 instead of M32
+        // preserves the block size while retaining two queries per warp.
+        using HalfTile = PPUPagedMqaLogits<ElementQK, ElementAcc, ElementLogits, ElementWeights,
+            kNextN, kNumHeads, kHeadDim, PAGE_KV, SPLIT_KV, BLOCK_KV, 16,
+            kNumQStages, 3, SPLIT_MBLOCK, kScaleMode, kDirectScale, true>;
+        static_assert(HalfTile::MaxThreadsPerBlock == MaxThreadsPerBlock);
+        static_assert(HalfTile::SharedStorageSize <= SharedStorageSize);
+        if (can_use_half_tile(params)) {
+            HalfTile{}.run(params, smem_buf);
+            return;
+        }
+    }
+    run(params, smem_buf);
+  }
+
+  template <typename KernelParams>
+  CUTLASS_DEVICE
+  void
+  run(KernelParams const& params, char* smem_buf) {
     int warp_idx = canonical_warp_idx_sync();
     int thread_idx = int(threadIdx.x);
     auto [warp_group_idx, local_warp_idx, local_thread_idx] = [&]() {
@@ -240,8 +290,8 @@ public:
     // init aiu copy and async copy
     init_aiu_copy();
     // Clamp the Q copy to the real rows; pad rows are zero-filled by hardware
-    if constexpr (BLOCK_N != kNextN * kNumHeads)
-        gmem_tiled_copy_B.desc_.dim_h = kNextN * kNumHeads;
+    if constexpr (BLOCK_N != kTileQueries * kNumHeads)
+        gmem_tiled_copy_B.desc_.dim_h = kTileQueries * kNumHeads;
     if constexpr (kNumHeads == 8)
         gmem_tiled_copy_SFB.desc_.dim_w = kNextN * kNumHeads;
 
@@ -305,11 +355,10 @@ public:
     CUTE_STATIC_ASSERT_V(size<1>(tCsB) == size<1>(tCrB_copy_view));            // CPY_N
     CUTE_STATIC_ASSERT_V(size<2>(tCsB) == size<2>(tCrB_copy_view));            // CPY_K
 
-    constexpr bool enable_print = false;
-    bool thread_print = enable_print && cute::thread(0, 0);
-
     // Scheduler
-    auto scheduler = deep_gemm::PagedMQALogitsScheduler<BLOCK_KV, kNumMathWarpGroups, kNextN, kNumHeads == 8>(params.batch_size, blockIdx.x, params.context_lens, params.schedule_meta);
+    static constexpr bool kDirectGrid = kSingleKVTile && kPairedH16;
+    auto scheduler = deep_gemm::PagedMQALogitsScheduler<BLOCK_KV, kNumMathWarpGroups, kNextN, kSmallHeads, kDirectGrid>(
+        params.batch_size, blockIdx.x, params.context_lens, params.schedule_meta);
     DG_STATIC_ASSERT(SPLIT_KV % BLOCK_KV == 0, "Unaligned SPLIT_KV");
     // Idle workers (including an entirely empty batch) must not prefetch Q,
     // weights, a page-table entry, or an uninitialized KV pipeline slot.
@@ -329,42 +378,58 @@ public:
     const auto& warp_offset = warp_m_idx * WARP_M;
     const auto& v_0_offset = lane_idx / 4 + 0;
     const auto& v_1_offset = lane_idx / 4 + 8;
-    // Lane-parity kv row half used by the kWq4 epilogue split
+    // Parity stores select the low or high KV row in each lane pair.
     const uint32_t r_mine = lane_idx & 1;
     const uint32_t v_offset_mine = r_mine ? v_1_offset : v_0_offset;
     uint32_t warp_q_idx = warp_n_idx;
     int warp_group_id = warp_idx / 8;
 
     uint32_t q_idx = scheduler.current_q_idx;
-    uint32_t query_lengths[2];
-    ElementLogits* query_logits[2];
+    uint32_t query_lengths[kQueriesPerWarp];
+    ElementLogits* query_logits[kQueriesPerWarp];
     uint32_t kv_idx_base;
     uint32_t kv_idx_array[kNumKVStages];
     uint32_t q_idx_array[kNumKVStages];
     uint32_t smem_pipe_read_q = 0, smem_pipe_read_kv = 0;
     uint32_t smem_pipe_write_q = 0, smem_pipe_write_kv = 0;
 
+    auto first_query = [&](uint32_t request) {
+        const uint32_t row = request * kNextN;
+        if constexpr (kHalfTile) {
+            if (!half_active(params.context_lens + row))
+                return row + kTileQueries;
+        }
+        return row;
+    };
+
     auto load_q_g2s = [&](uint32_t q_idx) {
         // gmem rows per token are the real heads only (BLOCK_N counts the padded heads)
-        auto q_offset = q_idx * kNextN * kNumHeads;
+        auto q_offset = first_query(q_idx) * kNumHeads;
         tBgB.data() = tQgQ.data() + q_offset * kHeadDim;
         copy_aiu(gmem_tiled_copy_B, tBgB(_,_,_,0), tBsB(_,_,_,smem_pipe_write_q), warp_idx);
         if constexpr (kScaleMode == deep_gemm::kScaleModeWeights) {
             tSFBgSFB.data() = tSFQgSFQ.data() + q_offset;
             copy_aiu(gmem_tiled_copy_SFB, tSFBgSFB(_,_,_,0), tSFBsSFB(_,_,_,smem_pipe_write_q), warp_idx);
         }
-        if (thread_print) {
-            printf("  copy_q q_idx = %d, q_offset = %d, stage = %d\n", q_idx, q_offset, smem_pipe_write_q);
-        }
         smem_pipe_write_q = (smem_pipe_write_q + 1) % kNumQStages;
     };
 
+    auto page_row = [&](uint32_t q_idx) {
+        return params.block_table + q_idx * params.block_table_stride;
+    };
+
     auto load_kv_g2s = [&](uint32_t q_idx, uint32_t kv_idx) {
+        // Only warps 0 and 1 issue the K and scale copies. Other warps
+        // skip page lookups and still participate in the CTA fence.
+        if constexpr (kPairedH16) {
+            if (local_warp_idx >= 2)
+                return;
+        }
         // Use the copy traits for full tiles, including the 810E linear-scale descriptor.
         if constexpr (PAGE_KV >= BLOCK_KV) {
             const uint32_t token = kv_idx * BLOCK_KV;
             const uint32_t row_in_page = token % PAGE_KV;
-            auto kv_offset = __ldg(params.block_table + q_idx * params.block_table_stride + token / PAGE_KV);
+            auto kv_offset = __ldg(page_row(q_idx) + token / PAGE_KV);
             tAgA.data() = tKgK.data() + kv_offset * params.kv_cache_stride_bytes + static_cast<uint64_t>(row_in_page) * BLOCK_K;
             tSFAgSFA.data() = tSFKgSFK.data() + kv_offset * params.kv_cache_stride_bytes / 4 + row_in_page;
             // Split the value/scale AIU copies across warps 0/1 only when the group
@@ -375,9 +440,6 @@ public:
             else
                 copy_aiu<SPLIT_AIU>(gmem_tiled_copy_A, tAgA(_,_,_,0), tAsA(_,_,_,smem_pipe_write_kv),
                     gmem_tiled_copy_SFA, tSFAgSFA(_,_,_,0), tSFAsSFA(_,_,_,smem_pipe_write_kv), local_warp_idx);
-            if (thread_print) {
-                printf("  copy_k q_idx = %d, kv_idx = %d, kv_offset = %d, wg = %d, stage = %d\n", q_idx, kv_idx, kv_offset, warp_group_idx, smem_pipe_write_kv);
-            }
         } else {
             // Assemble one compute tile from page-local AIU copies.
             constexpr uint32_t kCopyRows = PAGE_KV < BLOCK_KV ? PAGE_KV : BLOCK_KV;
@@ -388,14 +450,14 @@ public:
             using ChunkKVCopy = typename ChunkKV::CopyInst;
             using ChunkSFCopy = typename ChunkSF::CopyInst;
             const uint32_t context_len = PAGE_KV < BLOCK_KV
-                ? deep_gemm::paged_mqa_context_len<kNumHeads == 8>(params.context_lens, q_idx, kNextN) : 0;
+                ? deep_gemm::paged_mqa_context_len<kSmallHeads>(params.context_lens, q_idx, kNextN) : 0;
             const uint32_t first_page = kv_idx * BLOCK_KV / PAGE_KV;
             CUTE_UNROLL
             for (uint32_t row = 0; row < BLOCK_KV; row += kCopyRows) {
                 const uint32_t token = kv_idx * BLOCK_KV + row;
                 const bool valid_page = PAGE_KV >= BLOCK_KV || token < context_len;
                 const uint32_t logical_page = valid_page ? token / PAGE_KV : first_page;
-                const uint32_t physical_page = __ldg(params.block_table + q_idx * params.block_table_stride + logical_page);
+                const uint32_t physical_page = __ldg(page_row(q_idx) + logical_page);
                 const uint32_t row_in_page = valid_page ? token % PAGE_KV : 0;
                 cute::AiuDesc kv_desc;
                 kv_desc.template init<ElementQK, false, kCopyRows, BLOCK_K>(
@@ -427,23 +489,18 @@ public:
 
     auto load_q_s2r = [&]() {
         copy(smem_tiled_copy_B, tCsB(_,_,_,smem_pipe_read_q), tCrB_copy_view);
-        if (thread_print) {
-            printf("    copy q to vreg, q_stage_idx = %d,\n", smem_pipe_read_q);
-        }
 
         if constexpr (kScaleMode == deep_gemm::kScaleModeWeights) {
-            // Read weights
-            deep_gemm::load_weights_from_smem_ld_shared<ElementWeights, ElementLogits,
-                (kNumHeads == 8 ? WARP_N : kNumHeads)>(
+            deep_gemm::load_weights_from_smem_ld_shared<ElementWeights, ElementLogits, WARP_N>(
                 sSFB(_,_,smem_pipe_read_q), weights, lane_idx, warp_q_idx);
         }
-        if constexpr (kNumHeads == 8) {
+        if constexpr (kSmallHeads) {
             // Query state is invariant across its KV tiles. Refresh it together
             // with Q so persistent request switches and graph replay stay live.
             #pragma unroll
-            for (uint32_t token = 0; token < 2; ++token) {
-                const uint32_t query = warp_q_idx * 2 + token;
-                const uint32_t row = q_idx * kNextN + query;
+            for (uint32_t token = 0; token < kQueriesPerWarp; ++token) {
+                const uint32_t query = warp_q_idx * kQueriesPerWarp + token;
+                const uint32_t row = first_query(q_idx) + query;
                 query_lengths[token] = query < kNextN ? __ldg(params.context_lens + row) : 0;
                 query_logits[token] = params.logits + row * params.logits_stride;
             }
@@ -460,10 +517,9 @@ public:
                 load_kv_g2s(q_idx, actual_kv);
         }
         kv_idx_array[smem_pipe_write_kv] = kv_idx_base;
-        if constexpr (kNumHeads == 8)
+        if constexpr (kSmallHeads)
             q_idx_array[smem_pipe_write_kv] = q_idx;
         smem_pipe_write_kv = (smem_pipe_write_kv + 1) % kNumKVStages;
-        if (thread_print) printf("cp_async commit, write_stage = %d\n", smem_pipe_write_kv);
         cp_async_fence();
     };
 
@@ -476,7 +532,7 @@ public:
             // page-table access when another query has a longer context.
             const uint32_t key_base = (kv_idx_base + warp_group_idx) * BLOCK_KV + warp_offset;
             if (lane_idx % 4 == 0 && key_base < max(query_lengths[0], query_lengths[1])) {
-                const uint32_t page = __ldg(params.block_table + q_idx * params.block_table_stride + key_base / PAGE_KV);
+                const uint32_t page = __ldg(page_row(q_idx) + key_base / PAGE_KV);
                 const auto* scales = reinterpret_cast<const float*>(reinterpret_cast<const uint8_t*>(params.k_scales)
                     + page * params.kv_cache_stride_bytes) + key_base % PAGE_KV;
                 #pragma unroll
@@ -489,9 +545,8 @@ public:
             float * smem_kv_scales = sSFA(_,_,smem_pipe_read_kv).data().get();
             for (int m = 0; m < kMmaIterM; m++) {
                 uint32_t mma_offset = m * InstM;
-                if constexpr (kWq4) {
-                    // Each lane stores only its own parity's kv row in the kWq4 epilogue,
-                    // so it only loads that row's scale
+                if constexpr (kParityScale) {
+                    // Each lane needs the scale for just its output row.
                     scale_kv_array[m] = deep_gemm::tix::ld_shared(smem_kv_scales + warp_offset + mma_offset + v_offset_mine);
                     if constexpr (kScaleMode != deep_gemm::kScaleModeWeights) {
                         scale_kv_array[m] *= kInvSqrtHeadDim;
@@ -512,22 +567,38 @@ public:
     auto epilogue = [&](uint32_t q_idx, uint32_t kv_idx) {
         static constexpr uint32_t kNumAccumPerMma = 8;
         CUTE_STATIC_ASSERT(kMMANumHeads % 16 == 0);
-        CUTE_STATIC_ASSERT(WARP_Q == 1 || WARP_Q == 2 || WARP_Q == 4);
+        CUTE_STATIC_ASSERT(kQueriesPerWarp == 1 || kQueriesPerWarp == 2 || kQueriesPerWarp == 4);
         for (int m = 0; m < kMmaIterM; m++) {
             uint32_t mma_offset = m * InstM;
             float scale_kv_0, scale_kv_1;
-            if constexpr (!kWq4) {
+            if constexpr (!kParityScale) {
                 scale_kv_0 = scale_kv_array[m * 2];
                 scale_kv_1 = scale_kv_array[m * 2 + 1];
             }
 
-            if constexpr (kNumHeads == 8) {
-                CUTE_STATIC_ASSERT(MmaIterN{} == 1);
-                float lo[2], hi[2];
-                deep_gemm::float_epilogue_reduce_weights_h8(accum, m, weights, lo, hi);
+            if constexpr (kPairedH16) {
+                // Reuse the same K fragment for two queries. Each N16
+                // fragment keeps its own weights, length and reduction.
+                CUTE_STATIC_ASSERT(MmaIterN{} == kQueriesPerWarp);
+                const uint32_t key = kv_idx * BLOCK_KV + warp_offset + mma_offset + v_offset_mine;
                 #pragma unroll
-                for (uint32_t token = 0; token < 2; ++token) {
-                    const uint32_t query = warp_q_idx * 2 + token;
+                for (int n = 0; n < kQueriesPerWarp; ++n) {
+                    const float value = deep_gemm::reduce_weighted_h16_output(accum, m, n, weights, r_mine);
+                    if ((lane_idx & 2) == 0 && key < query_lengths[n])
+                        query_logits[n][key] = value * scale_kv_array[m];
+                }
+            } else if constexpr (kSmallHeads) {
+                CUTE_STATIC_ASSERT(MmaIterN{} == 1);
+                float lo[kQueriesPerWarp], hi[kQueriesPerWarp];
+                if constexpr (kNumHeads == 8) {
+                    deep_gemm::float_epilogue_reduce_weights_h8(accum, m, weights, lo, hi);
+                } else {
+                    deep_gemm::float_epilogue_reduce_weights(accum, m, weights, lo[0], hi[0]);
+                    deep_gemm::shfl_xor_reduce_2(lo[0], hi[0]);
+                }
+                #pragma unroll
+                for (uint32_t token = 0; token < kQueriesPerWarp; ++token) {
+                    const uint32_t query = warp_q_idx * kQueriesPerWarp + token;
                     if (lane_idx % 4 == 0 && query < kNextN) {
                         const uint32_t length = query_lengths[token];
                         const uint32_t key_lo = kv_idx * BLOCK_KV + warp_offset + mma_offset + v_0_offset;
@@ -551,7 +622,7 @@ public:
                         deep_gemm::float_epilogue_reduce_wq4(accum, m, sums);
                         const float recv = __shfl_xor_sync(0xffffffffu, sums[t][r_mine ^ 1], 1);
                         const float total = sums[t][r_mine] + recv;
-                        const uint32_t token = warp_q_idx * WARP_Q + 2 * t + lane_in_quad / 2;
+                        const uint32_t token = warp_q_idx * kQueriesPerWarp + 2 * t + lane_in_quad / 2;
                         if (token < kNextN) {
                             auto kv_offset = (q_idx * kNextN + token) * params.logits_stride + kv_idx * BLOCK_KV;
                             params.logits[kv_offset + warp_offset + mma_offset + v_offset_mine] = total * scale_kv_array[m];
@@ -567,7 +638,7 @@ public:
                         const uint32_t recv = __shfl_xor_sync(0xffffffffu, reinterpret_cast<const uint32_t&>(partial), 1);
                         const __ppu_bfloat162 total2 = __hadd2(partial, reinterpret_cast<const __ppu_bfloat162&>(recv));
                         const __ppu_bfloat16 total = r_mine ? __high2bfloat16(total2) : __low2bfloat16(total2);
-                        const uint32_t token = warp_q_idx * WARP_Q + 2 * t + lane_in_quad / 2;
+                        const uint32_t token = warp_q_idx * kQueriesPerWarp + 2 * t + lane_in_quad / 2;
                         if (token < kNextN) {
                             auto kv_offset = (q_idx * kNextN + token) * params.logits_stride + kv_idx * BLOCK_KV;
                             params.logits[kv_offset + warp_offset + mma_offset + v_offset_mine] =
@@ -654,18 +725,15 @@ public:
     // Make `first` a compile-time constant via cute::true_type / cute::false_type
     // so the compiler can fold the first-iteration branch and avoid the runtime
     // check on the first iteration.
-    // Rotate the H8 three-stage ring at compile time to fold stage-address
-    // arithmetic. Keep the computation shared with the other paged kernels.
-    static constexpr bool kStaticH8Pipeline = kNumHeads == 8 && kNumKVStages == 3;
+    // Rotate the H8/H16 ring at compile time to fold stage addresses.
+    // With two buffers, wait<0> finishes the next tile before the swap.
+    static constexpr bool kStaticKVPipeline = kSmallHeads && (kNumKVStages == 2 || kNumKVStages == 3);
     auto mainloop = [&](auto first_ic, auto stage_ic) {
         constexpr bool first = decltype(first_ic)::value;
-        if constexpr (kStaticH8Pipeline) {
+        if constexpr (kStaticKVPipeline) {
             constexpr int stage = decltype(stage_ic)::value;
             smem_pipe_read_kv = stage;
             smem_pipe_write_kv = (stage + kNumKVStages - 1) % kNumKVStages;
-        }
-        if (thread_print) {
-            printf("q_idx = %d, kv_idx_base = %d, wg = %d, read_stage = %d\n", q_idx, kv_idx_base, warp_group_idx, smem_pipe_read_kv);
         }
 
         deep_gemm::warp_interleave_sync<WarpInterleaving>(warp_group_id, MaxThreadsPerBlock);
@@ -704,12 +772,12 @@ public:
                 __syncthreads();
             }
             // move to next kv_block
-            if constexpr (kStaticH8Pipeline)
+            if constexpr (kStaticKVPipeline)
                 smem_pipe_read_kv = (decltype(stage_ic)::value + 1) % kNumKVStages;
             else
                 smem_pipe_read_kv = (smem_pipe_read_kv + 1) % kNumKVStages;
             kv_idx_base = kv_idx_array[smem_pipe_read_kv];
-            if constexpr (kNumHeads == 8)
+            if constexpr (kSmallHeads)
                 q_idx = q_idx_array[smem_pipe_read_kv];
             else if (kv_idx_base == 0)
                 q_idx++;
@@ -721,12 +789,14 @@ public:
     if (!scheduler.is_last_task(q_idx, kv_idx_base)) {
         mainloop(cute::true_type{}, cute::Int<0>{});
     }
-    if constexpr (kStaticH8Pipeline) {
+    if constexpr (kStaticKVPipeline) {
         while (!scheduler.is_last_task(q_idx, kv_idx_base)) {
             mainloop(cute::false_type{}, cute::Int<1>{});
             if (scheduler.is_last_task(q_idx, kv_idx_base)) break;
-            mainloop(cute::false_type{}, cute::Int<2>{});
-            if (scheduler.is_last_task(q_idx, kv_idx_base)) break;
+            if constexpr (kNumKVStages == 3) {
+                mainloop(cute::false_type{}, cute::Int<2>{});
+                if (scheduler.is_last_task(q_idx, kv_idx_base)) break;
+            }
             mainloop(cute::false_type{}, cute::Int<0>{});
         }
     } else if constexpr (!kSingleKVTile) {

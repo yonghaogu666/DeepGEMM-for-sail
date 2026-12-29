@@ -15,7 +15,7 @@ template <typename ElementQK, typename ElementAcc, typename ElementLogits, typen
           typename StrideKType = uint32_t,
           bool kIsCompressedLogits = false,
           uint32_t kScaleMode = deep_gemm::kScaleModeWeights,
-          uint32_t kH8KVPartitions = 1>
+          uint32_t kKVPartitions = 1>
 class PPUMqaLogits {
   static_assert(cute::is_same_v<StrideKType, uint32_t> || cute::is_same_v<StrideKType, uint64_t>,
                 "StrideKType must be uint32_t or uint64_t");
@@ -260,17 +260,16 @@ public:
     CUTE_STATIC_ASSERT_V(size<1>(tCsB) == size<1>(tCrB_copy_view));            // CPY_N
     CUTE_STATIC_ASSERT_V(size<2>(tCsB) == size<2>(tCrB_copy_view));            // CPY_K
 
-    constexpr bool enable_print = false;
-
     // Block scheduler
-    static constexpr bool kFlatH8 = kNumHeads == 8 && kH8KVPartitions > 1;
+    static constexpr bool kSmallHeads = kNumHeads == 8 || kNumHeads == 16;
+    static constexpr bool kFlatKV = kSmallHeads && kKVPartitions > 1;
     uint32_t task_idx = blockIdx.x;
-    uint32_t block_q_idx = kFlatH8 ? task_idx % num_q_blocks : task_idx;
+    uint32_t block_q_idx = kFlatKV ? task_idx % num_q_blocks : task_idx;
     uint32_t q_iter_idx = 0;
     // Per-token KV range arrays for compressed logits mode (dead code when kIsCompressedLogits=false)
     uint32_t seq_k_start[BLOCK_Q], seq_k_end[BLOCK_Q];
 
-    // WARP_QH/4 weights per lane, including every H8 query pair in the warp.
+    // Each lane needs four weights per N16 fragment.
     // kWq4 denotes the four-head AVG path and does not read this array.
     ElementLogits weights[WARP_QH / 4];
     // Avg variants
@@ -278,8 +277,8 @@ public:
     if constexpr (kScaleMode == deep_gemm::kScaleModeQScalar) scale_q = __ldg(params.weights);
     // Only kScaleModeQRow reads scale_q_row
     float scale_q_row[WARP_Q];
-    uint32_t h8_query_start[MmaIterN{}], h8_query_length[MmaIterN{}];
-    ElementLogits* h8_query_logits[MmaIterN{}];
+    uint32_t query_start[MmaIterN{}], query_length[MmaIterN{}];
+    ElementLogits* query_logits[MmaIterN{}];
 
     clear(accum);
     auto tKgK = tAgA;
@@ -291,14 +290,15 @@ public:
     const auto& warp_offset = (warp_idx % WarpOnM) * WARP_M;
     const auto& v_0_offset = lane_idx / 4 + 0;
     const auto& v_1_offset = lane_idx / 4 + 8;
-    // Lane-parity kv row half used by the kWq4 epilogue split
+    // Each lane owns one half of the KV rows for H4, H8 and H16.
     const uint32_t r_mine = lane_idx & 1;
     const uint32_t v_offset_mine = r_mine ? v_1_offset : v_0_offset;
     uint32_t warp_q_idx = warp_idx / WarpOnM;
     int warp_group_id = warp_idx / 8;
 
     static constexpr uint32_t kMmaIterM = MmaIterM{};
-    float scale_kv_array[kMmaIterM * 2];
+    static constexpr bool kSplitKVRows = kWq4 || kSmallHeads;
+    float scale_kv_array[kMmaIterM * (kSplitKVRows ? 1 : 2)];
 
     auto load_q_g2s = [&](uint32_t block_q_idx) {
         gmem_tiled_copy_B.desc_.dim_h = (params.seq_len_q - block_q_idx * BLOCK_Q) * kNumHeads;
@@ -315,9 +315,6 @@ public:
         int residual_m = kv_end - (kv_start + kv_block_idx * BLOCK_KV);
         gmem_tiled_copy_A.desc_.dim_h = residual_m;
         gmem_tiled_copy_SFA.desc_.dim_w = residual_m;
-        if (enable_print) {
-            printf("    kv_block_idx = %d, dim_h = %d\n", kv_block_idx, residual_m);
-        }
         copy_aiu(gmem_tiled_copy_A, tAgA(_,_,_,0), tAsA(_,_,_,smem_stage), warp_idx);
         copy_aiu(gmem_tiled_copy_SFA, tSFAgSFA(_,_,_,0), tSFAsSFA(_,_,_,smem_stage), warp_idx);
         tAgA.data() = tAgA.data() + BLOCK_KV * kHeadDim;
@@ -326,27 +323,26 @@ public:
 
     auto load_q_s2r = [&]() {
         copy(smem_tiled_copy_B, tCsB(_,_,_,0), tCrB_copy_view);
-        if constexpr (kNumHeads == 8) {
-            // Each N16 sub-tile assigns a query and KV row half to each lane.
-            // An N32 warp has two independent query pairs.
+        if constexpr (kSmallHeads) {
+            // Each N16 fragment belongs to one H16 query or two H8 queries.
             // Refresh bounds and the full-width row address on every Q block.
             #pragma unroll
             for (int n = 0; n < MmaIterN{}; ++n) {
-                const uint32_t q_idx = block_q_idx * BLOCK_Q + warp_q_idx * WARP_Q + 2 * n + (lane_idx % 4) / 2;
+                const uint32_t query = kNumHeads == 8 ? 2 * n + (lane_idx % 4) / 2 : n;
+                const uint32_t q_idx = block_q_idx * BLOCK_Q + warp_q_idx * WARP_Q + query;
                 uint32_t start = 0, end = 0;
                 if (q_idx < params.seq_len_q) {
                     start = min(__ldg(params.cu_seq_len_k_start + q_idx), params.seq_len_k);
                     end = min(__ldg(params.cu_seq_len_k_end + q_idx), params.seq_len_k);
                 }
-                h8_query_start[n] = start;
-                h8_query_length[n] = end > start ? end - start : 0;
-                h8_query_logits[n] = params.logits + (q_idx < params.seq_len_q ? q_idx * params.stride_k : 0);
+                query_start[n] = start;
+                query_length[n] = end > start ? end - start : 0;
+                query_logits[n] = params.logits + (q_idx < params.seq_len_q ? q_idx * params.stride_k : 0);
             }
         }
         if constexpr (kScaleMode == deep_gemm::kScaleModeWeights) {
-            // The host rejects weighted H4; H8 may have four queries per warp.
             deep_gemm::load_weights_from_smem_ld_shared<ElementWeights, ElementLogits,
-                (kNumHeads == 8 ? WARP_QH : kNumHeads)>(
+                (kSmallHeads ? WARP_QH : kNumHeads)>(
                 sSFB(_,_,0), weights, lane_idx, warp_q_idx);
         } else if constexpr (kScaleMode == deep_gemm::kScaleModeQRow) {
             // The weights slot carries the per-Q-row float scale; clamped for partial tail blocks
@@ -362,9 +358,8 @@ public:
         float * smem_kv_scales = sSFA(_,_,kv_stage_idx).data().get();
         for (int m = 0; m < kMmaIterM; m++) {
             uint32_t mma_offset = m * InstM;
-            if constexpr (kWq4 || kNumHeads == 8) {
-                // H4 AVG and H8 lanes each store one KV row half, so load
-                // only the scale owned by this lane's parity.
+            if constexpr (kSplitKVRows) {
+                // Load only the scale for the row owned by this lane.
                 scale_kv_array[m] = deep_gemm::tix::ld_shared(smem_kv_scales + warp_offset + mma_offset + v_offset_mine);
                 if constexpr (kScaleMode != deep_gemm::kScaleModeWeights) {
                     scale_kv_array[m] *= kInvSqrtHeadDim;
@@ -383,13 +378,13 @@ public:
     auto epilogue = [&](uint32_t block_q_idx, uint32_t kv_start, uint32_t kv_block_idx) {
         const auto& kv_offset = kv_start + kv_block_idx * BLOCK_KV + warp_offset;
         static constexpr uint32_t kNumAccumPerMma = 8;
-        // N16 packs two H8 weighted queries or four H4 AVG queries.
+        // Each N16 fragment covers one H16, two H8 or four H4 queries.
         CUTE_STATIC_ASSERT(WARP_QH % 16 == 0);
         CUTE_STATIC_ASSERT(WARP_Q == 1 || WARP_Q == 2 || WARP_Q == 4);
         for (int m = 0; m < kMmaIterM; m++) {
             uint32_t mma_offset = m * InstM;
             float scale_kv_0, scale_kv_1;
-            if constexpr (!kWq4 && kNumHeads != 8) {
+            if constexpr (!kSplitKVRows) {
                 scale_kv_0 = scale_kv_array[m * 2];
                 scale_kv_1 = scale_kv_array[m * 2 + 1];
                 if constexpr (kScaleMode != deep_gemm::kScaleModeWeights && WARP_Q == 1) {
@@ -410,9 +405,27 @@ public:
                     const float value = deep_gemm::float_epilogue_reduce_weights_h8_output<(WARP_M == 64 || MmaIterN{} > 1)>(
                         accum, m, weights + n * 4, lane_idx, n);
                     const uint32_t key = kv_offset + mma_offset + v_offset_mine;
-                    const uint32_t relative = key - h8_query_start[n];
-                    if (relative < h8_query_length[n])
-                        h8_query_logits[n][kIsCompressedLogits ? relative : key] = value * scale_kv_array[m];
+                    const uint32_t relative = key - query_start[n];
+                    if (relative < query_length[n])
+                        query_logits[n][kIsCompressedLogits ? relative : key] = value * scale_kv_array[m];
+                }
+            } else if constexpr (kNumHeads == 16) {
+                // Each N16 fragment is a different query. Never combine
+                // the two head reductions of the N32 warp.
+                #pragma unroll
+                for (int n = 0; n < MmaIterN{}; ++n) {
+                    const float value = deep_gemm::reduce_weighted_h16_output(accum, m, n, weights, r_mine);
+                    const uint32_t key = kv_offset + mma_offset + v_offset_mine;
+                    if constexpr (kIsCompressedLogits) {
+                        const uint32_t relative = key - query_start[n];
+                        if ((lane_idx & 2) == 0 && relative < query_length[n])
+                            query_logits[n][relative] = value * scale_kv_array[m];
+                    } else if ((lane_idx & 2) == 0 && query_length[n] != 0) {
+                        // The uncompressed allocation includes a full
+                        // extra KV tile. Columns outside [start,end)
+                        // are unspecified. Leave empty rows untouched.
+                        query_logits[n][key] = value * scale_kv_array[m];
+                    }
                 }
             } else if constexpr (cute::is_same_v<ElementLogits, float> && kWq4) {
                 static constexpr int kQPerLane = 2;
@@ -566,18 +579,18 @@ public:
         }
     };
 
-    while (kFlatH8 ? task_idx < num_q_blocks * kH8KVPartitions : block_q_idx < num_q_blocks) {
+    while (kFlatKV ? task_idx < num_q_blocks * kKVPartitions : block_q_idx < num_q_blocks) {
         CUTE_TIE_DECL(
-            (deep_gemm::load_schedule<BLOCK_Q, kNumQStages, BLOCK_KV, kIsCompressedLogits && kNumHeads != 8>(
+            (deep_gemm::load_schedule<BLOCK_Q, kNumQStages, BLOCK_KV, kIsCompressedLogits && !kSmallHeads>(
                 block_q_idx, q_iter_idx, 1, params.seq_len_q, params.seq_len_k,
                 params.cu_seq_len_k_start, params.cu_seq_len_k_end,
                 seq_k_start, seq_k_end)),
             q_stage_idx, q_phase, kv_start, kv_end, num_kv_blocks);
-        if constexpr (kNumHeads == 8) {
+        if constexpr (kSmallHeads) {
             // Split independent output columns. Each complete dot product
             // and head reduction stays within one CTA, without a merge kernel.
-            const uint32_t partitions = kFlatH8 ? kH8KVPartitions : gridDim.y;
-            const uint32_t partition = kFlatH8 ? task_idx / num_q_blocks : blockIdx.y;
+            const uint32_t partitions = kFlatKV ? kKVPartitions : gridDim.y;
+            const uint32_t partition = kFlatKV ? task_idx / num_q_blocks : blockIdx.y;
             if (partitions > 1) {
                 const uint32_t blocks_per_split = ceil_div(num_kv_blocks, partitions);
                 const uint32_t first = min(partition * blocks_per_split, num_kv_blocks);
@@ -598,11 +611,6 @@ public:
         tBgB.data() = tQgQ.data() + q_offset * kHeadDim;
         if constexpr (kScaleMode == deep_gemm::kScaleModeWeights) {
             tSFBgSFB.data() = tSFQgSFQ.data() + q_offset;
-        }
-
-        if (enable_print) {
-            printf("block_q_idx = %d, kv_start = %d, kv_end=%d, num_kv_blocks = %d\n",
-                block_q_idx, kv_start, kv_end, num_kv_blocks);
         }
 
         uint32_t current_stage_kv = 0;
@@ -642,13 +650,6 @@ public:
             cp_async_fence();
             current_stage_kv = (current_stage_kv + 1) % kNumKVStages;
 
-            if (enable_print) {
-                printf("    block_q_idx = %d, kv_block_idx = %d, kv_stage_idx = %d\n",
-                    block_q_idx, kv_block_idx, kv_stage_idx);
-                if (kv_stage_idx < 0) {
-                    print("error error error, kv_stage_idx < 0, value =  ", kv_stage_idx);
-                }
-            }
             // load V to vreg
             Tensor tCsA_p = tCsA(_,_,_,kv_stage_idx);
             copy(smem_tiled_copy_A, tCsA_p, tCrA_copy_view);
@@ -679,7 +680,7 @@ public:
         __syncthreads();
 
         // Jump to the next block
-        if constexpr (kFlatH8) {
+        if constexpr (kFlatKV) {
             task_idx += gridDim.x;
             block_q_idx = task_idx % num_q_blocks;
             ++q_iter_idx;

@@ -38,6 +38,22 @@ static void check_indexer_arch(torch::ScalarType qk_dtype, bool is_fp4) {
     }
 }
 
+// Only weighted FP8 supports H8 and H16. H16 requires D128.
+static void check_indexer_heads(int heads, int dim, torch::ScalarType dtype, bool is_avg) {
+    if (is_avg) {
+        TORCH_CHECK(heads == 4, "AVG indexer requires num_heads=4");
+        return;
+    }
+    const bool small_fp8 = dtype == torch::kFloat8_e4m3fn and (heads == 8 or (heads == 16 and dim == 128));
+    TORCH_CHECK(small_fp8 or heads == 32 or heads == 64,
+                "DSA indexer requires num_heads=32/64, or FP8 H8 or H16 D128");
+}
+
+static void check_paged_query_count(int heads, int next_n) {
+    const int limit = heads == 16 ? 8 : (heads == 4 or heads == 8 ? 6 : 1);
+    TORCH_CHECK(next_n >= 1 and next_n <= limit, "H", heads, " requires next_n in [1, ", limit, "]");
+}
+
 // Q/K tensors use the physical storage dimension; FP4 packs two values per byte.
 static void check_indexer_head_dim(int storage_head_dim, bool is_fp4) {
     if (is_fp4) {
@@ -130,11 +146,7 @@ static torch::Tensor mqa_logits_common(const torch::Tensor& q, const torch::Tens
     // Avg variant: an empty weights tensor selects it;
     // the optional q_scale rides in the kernel's weights slot
     const bool is_avg = weights.numel() == 0;
-    const bool is_h8_fp8 = not is_fp4 and q.scalar_type() == torch::kFloat8_e4m3fn
-                          and num_heads == 8;
-    TORCH_CHECK(is_avg ? num_heads == 4 : (is_h8_fp8 or num_heads == 32 or num_heads == 64),
-                is_avg ? "AVG indexer requires num_heads=4"
-                       : "DSA indexer requires num_heads=32/64, or FP8 num_heads=8");
+    check_indexer_heads(num_heads, head_dim, q.scalar_type(), is_avg);
     if (is_avg) {
         TORCH_CHECK(is_fp4 or q.scalar_type() == torch::kFloat8_e4m3fn,
                     "avg variant supports fp8 or packed fp4 only");
@@ -234,11 +246,7 @@ static torch::Tensor paged_mqa_logits_common(const torch::Tensor& q, const torch
     TORCH_CHECK(max_context_len >= 0, "max_context_len must be nonnegative");
     const auto qk_dtype = q.scalar_type();
     const auto& [batch_size, next_n, num_heads, head_dim] = get_shape<4>(q);
-    const bool is_h8_fp8 = not is_fp4 and qk_dtype == torch::kFloat8_e4m3fn
-                          and num_heads == 8;
-    TORCH_CHECK(is_avg ? num_heads == 4 : (is_h8_fp8 or num_heads == 32 or num_heads == 64),
-                is_avg ? "AVG indexer requires num_heads=4"
-                       : "DSA indexer requires num_heads=32/64, or FP8 num_heads=8");
+    check_indexer_heads(num_heads, head_dim, qk_dtype, is_avg);
     check_indexer_head_dim(head_dim, is_fp4);
     const auto& [num_kv_blocks, page_kv, num_heads_kv, kv_last_dim] = get_shape<4>(fused_kv_cache);
     check_paged_mqa_page_size(page_kv);
@@ -251,8 +259,7 @@ static torch::Tensor paged_mqa_logits_common(const torch::Tensor& q, const torch
     DG_HOST_ASSERT(num_heads_kv == 1);
     const bool grouped = is_fp4 and not is_avg and meta_info_size == 4;
     DG_HOST_ASSERT(grouped or ((schedule_meta_size - 1) % get_num_sms() == 0 and meta_info_size == 2));
-    TORCH_CHECK((is_avg or is_h8_fp8) ? (1 <= next_n and next_n <= 6) : next_n == 1,
-                "weighted H32/H64 paged indexer requires next_n == 1; AVG and FP8 H8 support next_n in [1, 6]");
+    check_paged_query_count(num_heads, next_n);
     TORCH_CHECK(context_lens.is_contiguous(), "context_lens must be contiguous");
     DG_HOST_ASSERT(context_lens.scalar_type() == torch::kInt32);
     DG_HOST_ASSERT(block_table.stride(1) == 1);
@@ -428,16 +435,12 @@ torch::Tensor get_paged_mqa_logits_metadata(
     const int batch_size = context_lens.size(0);
     DG_HOST_ASSERT(context_lens.scalar_type() == torch::kInt32);
     TORCH_CHECK(context_lens.is_contiguous(), "context_lens must be contiguous");
-    TORCH_CHECK(context_lens.size(1) >= 1 and context_lens.size(1) <= 6, "next_n must be in [1, 6]");
     TORCH_CHECK(num_sms > 0, "num_sms must be positive");
     const auto& [n, h, d, qk_dtype] = *metadata_extra;
     TORCH_CHECK(n == context_lens.size(1), "metadata_extra next_n must match context_lens");
-    TORCH_CHECK(h == 4 or h == 8 or h == 32 or h == 64,
-                "metadata_extra num_heads must be 4 (AVG), 8 (FP8), or 32/64 (DSA)");
-    TORCH_CHECK(h == 4 or h == 8 or n == 1, "weighted H32/H64 metadata requires next_n == 1");
+    check_indexer_heads(h, d, qk_dtype, h == 4);
+    check_paged_query_count(h, n);
     const auto arch = get_ppu_arch();
-    TORCH_CHECK(h != 8 or (arch == AC_PPU0015 and qk_dtype == torch::kFloat8_e4m3fn),
-                "H8 metadata requires FP8 E4M3 and M890");
     TORCH_CHECK(h != 4 or arch == AC_PPU0015, "AVG metadata requires M890 and num_heads=4");
     TORCH_CHECK((arch == AC_PPU0010 and qk_dtype == torch::kInt8) or
                 (arch == AC_PPU0015 and (qk_dtype == torch::kInt8 or qk_dtype == torch::kFloat8_e4m3fn)),
@@ -447,8 +450,8 @@ torch::Tensor get_paged_mqa_logits_metadata(
                 "metadata_extra requires logical head_dim=64 or 128");
     TORCH_CHECK(not (arch == AC_PPU0015 and qk_dtype == torch::kInt8) or d == 128,
                 "M890 MXFP4 metadata_extra requires logical head_dim=128, not packed head_dim=64");
-    // shared memory limit
-    TORCH_CHECK(batch_size > 0 and batch_size <= 65536, "batch_size must be in [1, 65536]");
+    TORCH_CHECK(batch_size > 0 and batch_size <= deep_gemm_mqa_common::kMaxPagedMetadataRows,
+                "batch_size must be in [1, ", deep_gemm_mqa_common::kMaxPagedMetadataRows, "]");
 
     return paged_mqa_logits_metadata(context_lens, batch_size, page_kv, num_sms, *metadata_extra, indices);
 }

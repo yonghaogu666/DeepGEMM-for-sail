@@ -2317,9 +2317,9 @@ def ref_paged_mqa_logits(q: torch.Tensor, kv_cache: torch.Tensor,
     batch_size, next_n, heads, dim = q.size()
     num_block, block_size, _, dim = kv_cache.size()
     logits = torch.full([batch_size * next_n, max_model_len], float('-inf'), device=q.device, dtype=torch.float32)
-    # H8 accepts unordered lengths; the other paths retain the contract that
+    # H8 and H16 accept unordered lengths; the other paths retain the contract that
     # the last query is longest. Per-query valid prefixes are masked below.
-    context_lens_max = (context_lens.max(dim=1).values if heads == 8
+    context_lens_max = (context_lens.max(dim=1).values if heads in (8, 16)
                         else context_lens[:, -1]).tolist()
     for i in range(batch_size):
         context_len = context_lens_max[i]
@@ -2542,9 +2542,11 @@ def test_paged_mqa_logits(args) -> None:
         assert varlen_indices is None and query_contexts is None, "varlen fields require is_varlen=1"
     if not is_avg:
         assert next_n == 1 or (
-            data_type == torch.float8_e4m3fn and num_heads == 8
-            and head_dim in (64, 128) and 1 <= next_n <= 6
-        ), "weighted next_n must be 1, except FP8 H8 supports 1–6"
+            data_type == torch.float8_e4m3fn and (
+                (num_heads == 8 and head_dim in (64, 128) and 1 <= next_n <= 6)
+                or (num_heads == 16 and head_dim == 128 and 1 <= next_n <= 8)
+            )
+        ), "weighted next_n must be 1, except FP8 H8 (1–6) or H16 D128 (1–8)"
         if data_type == torch.uint8:
             logits_dtype, weights_dtype = torch.bfloat16, torch.bfloat16
         elif data_type == torch.int8:

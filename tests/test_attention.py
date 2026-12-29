@@ -8,6 +8,10 @@ from utils import is_ppu1v5_device, get_arch_version
 from utils import per_token_cast_to_fp4, cast_back_from_fp4, kv_cache_cast_to_fp4, ref_paged_mqa_logits, calc_diff
 from utils import kv_cache_cast_to_fp8, ref_fp8_mqa_logits
 
+
+_SMALL_HEAD_FP8_SHAPES = ((8, 64), (8, 128), (16, 128))
+
+
 def test_ks_ke(check_accuracy=True):
     if is_ppu1v5_device():
         print('Skipping INT8 numeric test: M890 does not support INT8 indexer')
@@ -162,12 +166,11 @@ def test_mqa_logits_loop():
         'MqaLogits,data_type:int8,seq_len_q:1024,seq_len_kv:4096,num_heads:32,head_dim:128,weights_dtype:bf16',
     ]
     if is_ppu1v5_device():
-        # Reuse the existing generator/reference for native H8 shapes.
-        for head_dim in (64, 128):
+        for heads, head_dim in _SMALL_HEAD_FP8_SHAPES:
             for rows, length, compressed in ((1, 389, 0), (5, 389, 1), (9, 389, 0),
                                              (129, 512, 1), (2049, 4096, 0)):
                 cases.append(f'MqaLogits,data_type:fp8,seq_len_q:{rows},seq_len_kv:{length},'
-                             f'num_heads:8,head_dim:{head_dim},compressed_logits:{compressed}')
+                             f'num_heads:{heads},head_dim:{head_dim},compressed_logits:{compressed}')
     for case in cases:
         if is_ppu1v5_device() and 'data_type:int8' in case:
             continue
@@ -219,7 +222,8 @@ def _check_paged_metadata_scan():
     # These fixed configurations use split64 (FP8/INT8 DSA) and split256 (FP4 AVG).
     configs = [(1, 64, torch.float8_e4m3fn if is_ppu1v5_device() else torch.int8, 64)]
     if is_ppu1v5_device():
-        configs.append((3, 4, torch.int8, 256))
+        configs.extend([(3, 4, torch.int8, 256), (4, 16, torch.float8_e4m3fn, 64),
+                        (8, 16, torch.float8_e4m3fn, 64)])
     for next_n, heads, dtype, split in configs:
         # Partial warp, full scan, full scan + cross-warp tail, and carried sum.
         for batch in (33, 1024, 1057, 2081):
@@ -235,13 +239,15 @@ def _check_paged_metadata_scan():
                         last[1:4] = 1  # Fewer tasks than workers; repeated endpoints.
                 host = torch.stack([(last - next_n + 1 + n).clamp_min(0)
                                     for n in range(next_n)], dim=1).to(torch.int32)
+                if heads == 16:
+                    host = host.flip(1)  # Longest query first, including empty tails.
                 lengths.copy_(host)
                 metadata = deep_gemm.get_paged_mqa_logits_metadata(
                     lengths, 64, deep_gemm.get_num_sms(),
                     metadata_extra=(next_n, heads, 128, dtype))
                 assert metadata.ndim == 2 and metadata.shape[1] == 2
                 workers = metadata.shape[0] - 1
-                prefix = ((host[:, -1].long() + split - 1) // split).cumsum(0)
+                prefix = ((host.amax(dim=1).long() + split - 1) // split).cumsum(0)
                 quotient, remainder = divmod(int(prefix[-1]), workers)
                 worker = torch.arange(workers + 1)
                 cuts = worker * quotient + worker.clamp_max(remainder)
@@ -936,19 +942,19 @@ def test_nvtx():
 def test_fp8_mqa_logits_boundaries():
     """Head order, signed weights, nonzero compressed starts and empty K."""
     large_addresses = os.environ.get('DG_TEST_LARGE_ADDRESSES') == '1'
-    for head_dim in (64, 128):
+    for heads, head_dim in _SMALL_HEAD_FP8_SHAPES:
         rows, length = 5, 389
-        q = torch.zeros((rows, 8, head_dim), device='cuda')
+        q = torch.zeros((rows, heads, head_dim), device='cuda')
         k = torch.zeros((length, head_dim), device='cuda')
-        for head in range(8):
+        for head in range(heads):
             q[:, head, head] = torch.tensor([1, -1, 2, -2, 1], device='cuda')
         positions = torch.arange(length, device='cuda')
-        k[positions, positions % 8] = (positions % 3 + 1).float() * (1 - 2 * (positions % 2))
+        k[positions, positions % heads] = (positions % 3 + 1).float() * (1 - 2 * (positions % 2))
         q, k = q.to(torch.float8_e4m3fn), k.to(torch.float8_e4m3fn)
         scales = (positions.float() % 7 + 1) / 16
-        storage = torch.empty((rows, 12), device='cuda')
-        weights = storage[:, :8]
-        weights.copy_((torch.arange(rows * 8, device='cuda').view(rows, 8) % 11 - 5) / 8)
+        storage = torch.empty((rows, heads + 4), device='cuda')
+        weights = storage[:, :heads]
+        weights.copy_((torch.arange(rows * heads, device='cuda').view(rows, heads) % 11 - 5) / 8)
         starts = torch.tensor([5, 71, 3, 259, 0], dtype=torch.int32, device='cuda')
         ends = starts + torch.tensor([129, 0, 65, 1, 257], dtype=torch.int32, device='cuda')
         ref, _ = ref_fp8_mqa_logits(q.cpu(), k.float().cpu() * scales.cpu()[:, None],
@@ -1036,12 +1042,12 @@ def test_fp8_mqa_logits_graph_replay():
     """Persistent output partitions must refresh Q, K, weights and windows."""
     rows, length = 513, 32771
     sample = [0, 1, 15, 16, 255, 256, 512]
-    for head_dim in (64, 128):
+    for heads, head_dim in _SMALL_HEAD_FP8_SHAPES:
         for compressed in (False, True):
-            q = torch.randint(-3, 4, (rows, 8, head_dim), device='cuda').to(torch.float8_e4m3fn)
+            q = torch.randint(-3, 4, (rows, heads, head_dim), device='cuda').to(torch.float8_e4m3fn)
             k = torch.randint(-3, 4, (length, head_dim), device='cuda').to(torch.float8_e4m3fn)
             scales = (torch.arange(length, device='cuda', dtype=torch.float32) % 7 + 1) / 16
-            weights = (torch.arange(rows * 8, device='cuda').view(rows, 8) % 11 - 5).float() / 8
+            weights = (torch.arange(rows * heads, device='cuda').view(rows, heads) % 11 - 5).float() / 8
             starts = torch.arange(rows, device='cuda', dtype=torch.int32) * 13 % 109
             counts = torch.tensor([0 if (r // 16) % 5 == 1 else [length - 109, 129, 0, 8195][r % 4]
                                    for r in range(rows)], device='cuda', dtype=torch.int32)
@@ -1081,12 +1087,23 @@ def test_fp8_mqa_logits_graph_replay():
 
 def test_fp8_paged_mqa_logits_boundaries():
     """Unordered/empty lengths, pipeline boundaries and persistent requests."""
-    for head_dim, tokens, page in ((64, 1, 64), (128, 3, 32), (128, 5, 128)):
+    for heads, head_dim, tokens, page in (
+        (8, 64, 1, 64), (8, 128, 3, 32), (8, 128, 5, 128),
+        (16, 128, 1, 64),
+        (16, 128, 4, 32), (16, 128, 4, 64), (16, 128, 4, 128),
+        (16, 128, 8, 32), (16, 128, 8, 64), (16, 128, 8, 128),
+    ):
         empty_lens = torch.zeros((1, tokens), device='cuda', dtype=torch.int32)
         metadata = deep_gemm.get_paged_mqa_logits_metadata(
-            empty_lens, page, deep_gemm.get_num_sms(), metadata_extra=(tokens, 8, head_dim, torch.float8_e4m3fn))
+            empty_lens, page, deep_gemm.get_num_sms(), metadata_extra=(tokens, heads, head_dim, torch.float8_e4m3fn))
         workers = metadata.size(0) - 1
-        for batch, width in ((1, workers * 64), (1, workers * 64 + 1), (workers + 1, 257)):
+        # Cover both sides of the single-tile launch bound.
+        limit = workers * 64
+        cases = [(1, limit), (1, limit + 1), (workers + 1, 257)]
+        paired = heads == 16 and tokens in (4, 8)
+        if paired:
+            cases.extend([(32, 256), (32, 512)])
+        for batch, width in cases:
             pages_per_request = (width + page - 1) // page
             num_pages = batch * pages_per_request
             keys = torch.randint(-1, 2, (num_pages, page, 1, head_dim), device='cuda').float()
@@ -1100,26 +1117,34 @@ def test_fp8_paged_mqa_logits_boundaries():
             cache = storage[:, 1].view(packed.shape)
             assert cache.storage_offset() == page * (head_dim + 4)
             pages = torch.arange(num_pages - 1, -1, -1, device='cuda', dtype=torch.int32).view(batch, -1)
-            table = pages.clone()
+            # One page-table row per request, with padded stride and nonzero
+            # offset. Verify8 can have an empty first or second half.
+            table = pages.new_full((batch, pages_per_request + 3), -1)[:, 1:1 + pages_per_request]
+            table.copy_(pages)
             pattern = torch.tensor([width, 0, 65, 1, 129, 3], device='cuda', dtype=torch.int32)
             lengths = pattern[(torch.arange(batch, device='cuda')[:, None] + torch.arange(tokens, device='cuda')) % 6]
+            if heads == 16 and tokens == 8:
+                lengths[::3, :4] = 0
+                lengths[2::3, 4:] = 0
+                lengths[0, -1] = width
             lengths[torch.arange(batch, device='cuda') % 3 == 1] = 0
-            q = torch.randint(-3, 4, (batch, tokens, 8, head_dim), device='cuda').to(torch.float8_e4m3fn)
-            weight_storage = torch.empty((batch * tokens, 12), device='cuda')
-            weights = weight_storage[:, :8]
-            weights.copy_((torch.arange(batch * tokens * 8, device='cuda').view(-1, 8) % 11 - 5) / 8)
+            q = torch.randint(-3, 4, (batch, tokens, heads, head_dim), device='cuda').to(torch.float8_e4m3fn)
+            weight_storage = torch.empty((batch * tokens, heads + 4), device='cuda')
+            weights = weight_storage[:, :heads]
+            weights.copy_((torch.arange(batch * tokens * heads, device='cuda').view(-1, heads) % 11 - 5) / 8)
             table[lengths.max(dim=1).values == 0] = -1
 
             def call(capacity=width):
                 meta = deep_gemm.get_paged_mqa_logits_metadata(
-                    lengths, page, deep_gemm.get_num_sms(), metadata_extra=(tokens, 8, head_dim, q.dtype))
+                    lengths, page, deep_gemm.get_num_sms(), metadata_extra=(tokens, heads, head_dim, q.dtype))
                 return deep_gemm.fp8_paged_mqa_logits(q, cache, weights, lengths, table, meta, capacity)
 
             call()
             graph = torch.cuda.CUDAGraph()
             with torch.cuda.graph(graph):
                 logits = call()
-            for phase in range(3):
+            verify8 = heads == 16 and tokens == 8
+            for phase in range(6 if verify8 else 3):
                 if phase == 1:
                     q.copy_((-q.float()).to(q.dtype))
                     weights.neg_()
@@ -1128,12 +1153,37 @@ def test_fp8_paged_mqa_logits_boundaries():
                     lengths.copy_(lengths.roll(1, dims=1))
                 elif phase == 2:
                     lengths.zero_()
+                elif phase == 3:
+                    # The live half can change at a request boundary.
+                    lengths[::2, :4] = width
+                    lengths[1::2, 4:] = width
+                elif phase == 4:
+                    lengths.copy_(lengths.flip(1))
+                elif phase == 5:
+                    # Return to the eight-query path in the same graph.
+                    lengths.fill_(width)
+                    lengths[::2, ::2] = 0
                 table.copy_(pages)
                 table[lengths.max(dim=1).values == 0] = -1
+                logits.fill_(float('nan'))
                 graph.replay()
                 ref = ref_paged_mqa_logits(q.float(), keys, weights, lengths, table, width)
                 valid = torch.arange(width, device='cuda')[None, :] < lengths.reshape(-1, 1)
                 torch.testing.assert_close(logits[valid], ref[valid], rtol=0, atol=0)
+                if paired:
+                    assert torch.isnan(logits[~valid]).all()
+            if verify8 and batch == 1 and width == limit:
+                # Verify4 has a different worker count. A stale graph buffer
+                # must be rejected before the Verify8 kernel sees the table.
+                stale = deep_gemm.get_paged_mqa_logits_metadata(
+                    lengths[:, :4].contiguous(), page, deep_gemm.get_num_sms(),
+                    metadata_extra=(4, heads, head_dim, q.dtype))
+                try:
+                    deep_gemm.fp8_paged_mqa_logits(q, cache, weights, lengths, table, stale, width)
+                except RuntimeError as error:
+                    assert "requires fresh metadata" in str(error), str(error)
+                else:
+                    raise AssertionError("Verify8 accepted Verify4 scheduling metadata")
             if tokens == 5 and batch == workers + 1:
                 assert call(0).shape == (batch * tokens, 0)
                 try:

@@ -5,7 +5,7 @@
 
 namespace deep_gemm {
 
-// H8 accepts independent, unordered lengths for all queries of a request.
+// H8 and H16 accept independent, unordered lengths for all queries of a request.
 // Existing AVG / weighted H32/H64 metadata retains its last-token contract.
 template <bool kUseMaxContextLen = false>
 __device__ __forceinline__ uint32_t paged_mqa_context_len(
@@ -102,7 +102,8 @@ void smxx_paged_mqa_logits_metadata_device(const uint32_t batch_size, const uint
 }
 
 
-template <uint32_t BLOCK_KV, uint32_t kNumMathWarpGroups, uint32_t kNextN, bool kUseMaxContextLen = false>
+template <uint32_t BLOCK_KV, uint32_t kNumMathWarpGroups, uint32_t kNextN,
+          bool kUseMaxContextLen = false, bool kDirectGrid = false>
 struct PagedMQALogitsScheduler {
     uint32_t batch_size;
     const uint32_t* context_lens;
@@ -115,6 +116,18 @@ struct PagedMQALogitsScheduler {
                                                                 const uint32_t* context_lens, const uint32_t* schedule_meta) {
         this->batch_size = batch_size;
         this->context_lens = context_lens;
+
+        if constexpr (kDirectGrid) {
+            static_assert(kNumMathWarpGroups == 1 && kUseMaxContextLen);
+            // One block per (request, KV tile). Reject padding before reading
+            // any page or Q data, including for completely empty requests.
+            current_q_idx = sm_idx % batch_size;
+            current_kv_idx = sm_idx / batch_size;
+            current_num_kv = math::ceil_div(paged_mqa_context_len<true>(context_lens, current_q_idx, kNextN), BLOCK_KV);
+            end_q_idx = current_q_idx;
+            end_kv_idx = current_kv_idx + (current_kv_idx < current_num_kv);
+            return;
+        }
 
         const auto& current_pack = __ldg(reinterpret_cast<const uint2*>(schedule_meta) + sm_idx);
         const auto& end_pack = __ldg(reinterpret_cast<const uint2*>(schedule_meta) + sm_idx + 1);
@@ -133,6 +146,11 @@ struct PagedMQALogitsScheduler {
         if (is_last_task(q_idx, kv_idx))
             return false;
 
+        if constexpr (kDirectGrid) {
+            current_kv_idx = end_kv_idx;
+            return true;
+        }
+
         current_kv_idx += kNumMathWarpGroups;
         if (current_kv_idx >= current_num_kv) {
             current_q_idx = next_q_idx(current_q_idx);
@@ -147,7 +165,7 @@ struct PagedMQALogitsScheduler {
     __device__ __forceinline__ uint32_t next_q_idx(uint32_t q_idx) const {
         ++q_idx;
         if constexpr (kUseMaxContextLen) {
-            // H8 metadata assigns no KV tasks to empty requests. Keep the
+            // H8/H16 metadata assigns no KV tasks to empty requests. Keep the
             // scheduler and Q lookahead on the same next nonempty request.
             if (__builtin_expect(q_idx < end_q_idx &&
                     paged_mqa_context_len<kUseMaxContextLen>(context_lens, q_idx, kNextN) == 0, false)) {
